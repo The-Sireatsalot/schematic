@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+desktop/node_modules/
+
+# Build output
+dist/
+desktop/app-dist/
+release/
+*.tsbuildinfo
+
+# Local toolchains and caches
+.tools/
+.cache/
+tmp/
+*.log
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Freebuff session metadata
+.freebuff/
