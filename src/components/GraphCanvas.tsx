@@ -5,6 +5,7 @@ import {
   ConnectionLineType,
   ConnectionMode,
   MarkerType,
+  MiniMap,
   Panel,
   ReactFlow,
   ReactFlowProvider,
@@ -16,12 +17,13 @@ import {
   type Node,
   type NodeTypes,
 } from '@xyflow/react';
-import { Maximize2, Minus, MousePointer2, Plus } from 'lucide-react';
+import { Grid3x3, Map as MapIcon, Maximize2, Minus, MousePointer2, Plus } from 'lucide-react';
 import type { NodeType } from '../types';
 import { connectionAllowed, getNodePins, PIN_COLORS } from '../nodes';
 import { useActiveGraph, useActiveProject, useAppStore } from '../store';
 import { BlueprintNode, type SchematicFlowNode } from './BlueprintNode';
 import { ContextSearch } from './ContextSearch';
+import { FindPanel } from './FindPanel';
 import { NodeMenu } from './NodeMenu';
 import '@xyflow/react/style.css';
 
@@ -43,6 +45,10 @@ type MenuState = SearchMenu | NodeCtxMenu | null;
 function ZoomControls() {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const snapToGrid = useAppStore((s) => s.snapToGrid);
+  const showMinimap = useAppStore((s) => s.showMinimap);
+  const toggleSnapToGrid = useAppStore((s) => s.toggleSnapToGrid);
+  const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   return (
     <Panel position="bottom-left" className="zoom-panel">
       <div className="zoom-controls">
@@ -56,6 +62,25 @@ function ZoomControls() {
         <div className="zoom-sep" />
         <button className="zoom-button" title="Fit graph" onClick={() => fitView({ padding: '8%', duration: 280 })}>
           <Maximize2 size={13} />
+        </button>
+        <div className="zoom-sep" />
+        <button
+          className={`zoom-button ${snapToGrid ? 'active' : ''}`}
+          title="Snap to grid (Ctrl/Cmd+Shift+G)"
+          aria-label="Snap to grid"
+          aria-pressed={snapToGrid}
+          onClick={toggleSnapToGrid}
+        >
+          <Grid3x3 size={13} />
+        </button>
+        <button
+          className={`zoom-button ${showMinimap ? 'active' : ''}`}
+          title="Minimap (Ctrl/Cmd+M)"
+          aria-label="Minimap"
+          aria-pressed={showMinimap}
+          onClick={toggleMinimap}
+        >
+          <MapIcon size={13} />
         </button>
       </div>
     </Panel>
@@ -75,8 +100,13 @@ function CanvasInner() {
   const breakAllLinks = useAppStore((s) => s.breakAllLinks);
   const focusedNodeId = useAppStore((s) => s.focusedNodeId);
   const focusNonce = useAppStore((s) => s.focusNonce);
+  const snapToGrid = useAppStore((s) => s.snapToGrid);
+  const showMinimap = useAppStore((s) => s.showMinimap);
+  const searchNonce = useAppStore((s) => s.searchNonce);
+  const findNonce = useAppStore((s) => s.findNonce);
   const { screenToFlowPosition, setCenter, fitView } = useReactFlow();
   const [menu, setMenu] = useState<MenuState>(null);
+  const [findOpen, setFindOpen] = useState(false);
   const [connectStart, setConnectStart] = useState<{ nodeId: string; handle: string } | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
 
@@ -168,6 +198,17 @@ function CanvasInner() {
     },
     [screenToFlowPosition]
   );
+
+  useEffect(() => {
+    if (!searchNonce) return;
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    openSearch({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 3 });
+  }, [searchNonce, openSearch]);
+
+  useEffect(() => {
+    if (findNonce) setFindOpen(true);
+  }, [findNonce]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -300,9 +341,22 @@ function CanvasInner() {
         nodesConnectable
         nodesDraggable
         elevateNodesOnSelect
+        snapToGrid={snapToGrid}
+        snapGrid={[16, 16]}
       >
         <Background variant={BackgroundVariant.Dots} gap={18} size={1.25} color="#2a2d33" />
         <ZoomControls />
+        {showMinimap && (
+          <MiniMap
+            className="schematic-minimap"
+            pannable
+            zoomable
+            nodeStrokeWidth={2}
+            nodeColor={() => '#5b6470'}
+            maskColor="rgba(13, 15, 18, 0.72)"
+            position="bottom-right"
+          />
+        )}
         {empty && (
           <div className="canvas-empty" onMouseDown={(e) => e.stopPropagation()}>
             <div className="canvas-empty-icon">
@@ -342,6 +396,7 @@ function CanvasInner() {
           }}
         />
       )}
+      {findOpen && <FindPanel onClose={() => setFindOpen(false)} />}
       {menu?.kind === 'node' && (
         <NodeMenu
           screen={menu.screen}

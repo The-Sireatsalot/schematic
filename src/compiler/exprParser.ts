@@ -17,7 +17,9 @@ export type RawExpr =
   | { k: 'binary'; op: RawBinaryOp; left: RawExpr; right: RawExpr; line: number }
   | { k: 'call'; callee: RawCallee; args: RawExpr[]; line: number }
   | { k: 'member'; object: RawExpr; name: string; line: number }
-  | { k: 'cast'; target: RawType | 'string'; expr: RawExpr; line: number };
+  | { k: 'cast'; target: RawType | 'string'; expr: RawExpr; line: number }
+  | { k: 'list'; items: RawExpr[]; line: number }
+  | { k: 'index'; target: RawExpr; at: RawExpr; line: number };
 
 export type RawBinaryOp =
   | '+'
@@ -49,6 +51,11 @@ export interface RawStmt {
     | 'for'
     | 'return'
     | 'call'
+    | 'push'
+    | 'setIndex'
+    | 'foreach'
+    | 'break'
+    | 'continue'
     | 'drop'
     | 'unsupported';
   line: number;
@@ -62,6 +69,9 @@ export interface RawStmt {
   body?: RawStmt[];
   value?: RawExpr;
   index?: string;
+  item?: string;
+  at?: RawExpr;
+  iterable?: RawExpr;
   first?: RawExpr;
   last?: RawExpr;
   step?: number;
@@ -115,6 +125,15 @@ const TYPE_WORDS = new Set([
 
 export function rawTypeFromText(text: string, lang: LanguageId): RawType {
   const t = text.trim().replace(/\s+/g, ' ');
+  const compact = t.replace(/\s+/g, '').replace(/^const/, '').replace(/^std::/, '');
+  // Every target names the one list type differently; all of them mean list of int.
+  if (
+    /^(list\[.*\]|arraylist<.*>|list<.*>|vec<.*>|vector<.*>)$/i.test(compact) ||
+    /^\[\]\w+$/.test(compact) ||
+    /^\w+\[\]$/.test(compact)
+  ) {
+    return 'list';
+  }
   const base = t.replace(/^const\s+/, '').replace(/^std::/, '').replace(/\[\]$/, '');
   const lower = base.toLowerCase();
   if (lower === 'void' || base === 'None' || lower === 'null') return 'void';
@@ -468,6 +487,22 @@ class ExprParser {
       this.expectOp(')');
       return expr;
     }
+    if (tok.t === 'op' && tok.v === '[') {
+      this.next();
+      const items: RawExpr[] = [];
+      if (!this.atOp(']')) {
+        for (;;) {
+          items.push(this.parseExpression(0));
+          if (this.atOp(',')) {
+            this.next();
+            continue;
+          }
+          break;
+        }
+      }
+      this.expectOp(']');
+      return { k: 'list', items, line: tok.line };
+    }
     this.fail(`Expected an expression but found "${tok.v || 'end of line'}".`, tok);
     if (tok.t !== 'eof') this.next();
     return { k: 'num', value: 0, isFloat: false, line: tok.line };
@@ -514,6 +549,14 @@ class ExprParser {
         const tok = this.peek();
         const args = this.parseArgs();
         expr = { k: 'call', callee: { k: 'name', name: `${expressionName(expr)}!` }, args, line: tok.line };
+        continue;
+      }
+      if (this.atOp('[')) {
+        const tok = this.peek();
+        this.next();
+        const at = this.parseExpression(0);
+        this.expectOp(']');
+        expr = { k: 'index', target: expr, at, line: tok.line };
         continue;
       }
       if (this.atOp('++') || this.atOp('--')) {

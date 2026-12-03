@@ -287,6 +287,68 @@ function ParamsEditor({ nodeId, nodeType, params, graph }: { nodeId: string; nod
     );
   }
 
+  if (nodeType === 'listLiteral') {
+    return (
+      <div className="node-params">
+        <div className="param-row">
+          <span className="param-label">Items</span>
+          <input
+            className="nodrag node-input"
+            value={String(params.items ?? '')}
+            placeholder="1, 2, 3"
+            onChange={(e) => textEdit('items', e.target.value)}
+            onFocus={onFocus}
+            onClick={toggleSafe}
+            onPointerDown={toggleSafe}
+            onKeyDown={(e) => e.stopPropagation()}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (nodeType === 'listPush' || nodeType === 'listSet') {
+    const lists = graph.variables.filter((v) => v.type === 'list');
+    return (
+      <div className="node-params">
+        <div className="param-row">
+          <span className="param-label">List</span>
+          <select
+            className="nodrag node-input"
+            value={String(params.variableId ?? '')}
+            onChange={(e) => set({ variableId: e.target.value })}
+            onClick={toggleSafe}
+            onPointerDown={toggleSafe}
+          >
+            {lists.length === 0 && <option value="">No list variables</option>}
+            {lists.map((v) => (
+              <option key={v.id} value={v.id}>{v.name}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+    );
+  }
+
+  if (nodeType === 'forEach') {
+    return (
+      <div className="node-params">
+        <div className="param-row">
+          <span className="param-label">Item</span>
+          <input
+            className="nodrag node-input"
+            value={String(params.itemName ?? 'item')}
+            onChange={(e) => textEdit('itemName', e.target.value)}
+            onFocus={onFocus}
+            onClick={toggleSafe}
+            onPointerDown={toggleSafe}
+            onKeyDown={(e) => e.stopPropagation()}
+          />
+        </div>
+      </div>
+    );
+  }
+
   if (nodeType === 'call') {
     const functions = project.graphs.filter((g) => g.kind === 'function');
     return (
@@ -345,7 +407,7 @@ export function BlueprintNode(props: NodeProps<SchematicFlowNode>) {
         </span>
         <span className="bp-node-title">{title}</span>
         {nodeType === 'call' && <span className="bp-node-chip">CALL</span>}
-        {nodeType === 'forLoop' && <span className="bp-node-chip">LOOP</span>}
+        {(nodeType === 'forLoop' || nodeType === 'forEach') && <span className="bp-node-chip">LOOP</span>}
       </div>
       <div className="bp-node-body">
         <div className="bp-pins">

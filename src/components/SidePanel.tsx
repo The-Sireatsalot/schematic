@@ -8,7 +8,7 @@ import {
   Waypoints,
 } from 'lucide-react';
 import type { DataType, NodeType } from '../types';
-import { PALETTE_GROUPS, PIN_COLORS, NODE_DEFS } from '../nodes';
+import { paletteGroups, PIN_COLORS, NODE_DEFS } from '../nodes';
 import { useActiveGraph, useActiveProject, useAppStore } from '../store';
 import { classNames } from '../util';
 import { NODE_ICONS } from './icons';
@@ -18,6 +18,7 @@ const TYPE_SHORT: Record<DataType, string> = {
   float: 'float',
   bool: 'bool',
   string: 'string',
+  list: 'list',
 };
 
 function PaletteItem({ type }: { type: NodeType }) {
@@ -25,10 +26,12 @@ function PaletteItem({ type }: { type: NodeType }) {
   const Icon = NODE_ICONS[type];
   const graph = useActiveGraph();
   const project = useActiveProject();
-  const needsVariable = type === 'setVar' || type === 'getVar';
+  const needsList = type === 'listPush' || type === 'listSet';
+  const needsVariable = type === 'setVar' || type === 'getVar' || needsList;
   const needsFunction = type === 'call';
+  const hasVariable = needsList ? graph.variables.some((v) => v.type === 'list') : graph.variables.length > 0;
   const unavailable =
-    (needsVariable && !graph.variables.length) ||
+    (needsVariable && !hasVariable) ||
     (needsFunction && !project.graphs.some((g) => g.kind === 'function'));
   const onDragStart = (e: React.DragEvent) => {
     e.dataTransfer.setData('application/schematic-node', type);
@@ -46,7 +49,9 @@ function PaletteItem({ type }: { type: NodeType }) {
       title={
         unavailable
           ? needsVariable
-            ? 'Add a variable first'
+            ? needsList
+              ? 'Add a list variable first'
+              : 'Add a variable first'
             : 'Add a function first'
           : def.description
       }
@@ -67,6 +72,7 @@ export function SidePanel() {
   const openModal = useAppStore((s) => s.openModal);
   const requestDeleteVariable = useAppStore((s) => s.requestDeleteVariable);
   const requestDeleteFunction = useAppStore((s) => s.requestDeleteFunction);
+  const disabledPacks = useAppStore((s) => s.disabledPacks);
   const main = project.graphs.find((g) => g.kind === 'main')!;
   const functions = project.graphs.filter((g) => g.kind === 'function');
 
@@ -135,7 +141,7 @@ export function SidePanel() {
             <span>Node Palette</span>
             <Database size={12} className="section-icon" />
           </div>
-          {PALETTE_GROUPS.map((group) => (
+          {paletteGroups(disabledPacks).map((group) => (
             <div className="palette-group" key={group.category}>
               <div className="palette-group-label">{group.category}</div>
               {group.types.map((type) => (

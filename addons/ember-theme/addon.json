@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "ember-theme",
+  "name": "Ember theme",
+  "version": "1.0.0",
+  "description": "Warm palette for the editor chrome and canvas.",
+  "main": "index.ts",
+  "contributes": {
+    "themes": ["ember"]
+  }
+}

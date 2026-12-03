@@ -6,181 +6,58 @@ import type {
   GraphNode,
   GraphVariable,
   MathFn,
-  NodeParams,
   NodeType,
   Pin,
   PinType,
-} from './types';
-import { canConnect } from './compiler/ir';
+} from '../types';
+import { canConnect } from '../compiler/ir';
+import type { NodeCategory, NodeDefinition, NodePack } from './types';
+import { eventPack } from './packs/events';
+import { flowPack } from './packs/flow';
+import { dataPack } from './packs/data';
+import { listsPack } from './packs/lists';
+import { variablesPack } from './packs/variables';
+import { functionsPack } from './packs/functions';
 
-export type NodeCategory = 'Events' | 'Flow Control' | 'Variables' | 'Data' | 'Functions';
+export type { NodeCategory, NodeDefinition, NodePack } from './types';
 
-export interface NodeDefinition {
-  type: NodeType;
-  label: string;
-  category: NodeCategory;
-  description: string;
-  icon: string;
-  defaults: NodeParams;
-  inPalette: boolean;
-  width?: number;
-}
-
-export const NODE_DEFS: Record<NodeType, NodeDefinition> = {
-  onStart: {
-    type: 'onStart',
-    label: 'On Start',
-    category: 'Events',
-    description: 'Program entry point. Runs once when the program starts.',
-    icon: 'Play',
-    defaults: {},
-    inPalette: false,
-  },
-  functionEntry: {
-    type: 'functionEntry',
-    label: 'Function Entry',
-    category: 'Events',
-    description: 'Entry point for this function graph.',
-    icon: 'Waypoints',
-    defaults: {},
-    inPalette: false,
-  },
-  branch: {
-    type: 'branch',
-    label: 'Branch',
-    category: 'Flow Control',
-    description: 'Choose a path based on a boolean condition.',
-    icon: 'GitBranch',
-    defaults: {},
-    inPalette: true,
-  },
-  sequence: {
-    type: 'sequence',
-    label: 'Sequence',
-    category: 'Flow Control',
-    description: 'Run two execution chains in order.',
-    icon: 'ListOrdered',
-    defaults: {},
-    inPalette: true,
-  },
-  forLoop: {
-    type: 'forLoop',
-    label: 'For Loop',
-    category: 'Flow Control',
-    description: 'Repeat a chain over a range with a positive step.',
-    icon: 'Repeat',
-    defaults: { step: 1, indexName: 'i' },
-    inPalette: true,
-  },
-  whileLoop: {
-    type: 'whileLoop',
-    label: 'While Loop',
-    category: 'Flow Control',
-    description: 'Repeat a chain while a condition is true.',
-    icon: 'RefreshCw',
-    defaults: {},
-    inPalette: true,
-  },
-  print: {
-    type: 'print',
-    label: 'Print',
-    category: 'Flow Control',
-    description: 'Write a value to standard output.',
-    icon: 'Terminal',
-    defaults: {},
-    inPalette: true,
-  },
-  literal: {
-    type: 'literal',
-    label: 'Literal',
-    category: 'Data',
-    description: 'A constant value.',
-    icon: 'Type',
-    defaults: { valueType: 'int', value: '0' },
-    inPalette: true,
-  },
-  binary: {
-    type: 'binary',
-    label: 'Operator',
-    category: 'Data',
-    description: 'Arithmetic, comparison, or logic between two values.',
-    icon: 'Calculator',
-    defaults: { op: '+' },
-    inPalette: true,
-  },
-  unary: {
-    type: 'unary',
-    label: 'Unary',
-    category: 'Data',
-    description: 'Boolean not, or numeric negation.',
-    icon: 'FlipHorizontal2',
-    defaults: { op: 'not', numType: 'int' },
-    inPalette: true,
-  },
-  math: {
-    type: 'math',
-    label: 'Math',
-    category: 'Data',
-    description: 'A numeric function such as abs, min, max or sqrt.',
-    icon: 'Sigma',
-    defaults: { fn: 'abs', numType: 'int' },
-    inPalette: true,
-  },
-  stringLength: {
-    type: 'stringLength',
-    label: 'String Length',
-    category: 'Data',
-    description: 'The number of characters in a string.',
-    icon: 'Ruler',
-    defaults: {},
-    inPalette: true,
-  },
-  setVar: {
-    type: 'setVar',
-    label: 'Set Variable',
-    category: 'Variables',
-    description: 'Assign a value to a graph-local variable.',
-    icon: 'Download',
-    defaults: { variableId: '' },
-    inPalette: true,
-  },
-  getVar: {
-    type: 'getVar',
-    label: 'Get Variable',
-    category: 'Variables',
-    description: 'Read a graph-local variable.',
-    icon: 'Upload',
-    defaults: { variableId: '' },
-    inPalette: true,
-  },
-  call: {
-    type: 'call',
-    label: 'Call Function',
-    category: 'Functions',
-    description: 'Call another function graph. Value-returning calls are pure nodes.',
-    icon: 'FunctionSquare',
-    defaults: { functionId: '' },
-    inPalette: true,
-  },
-  return: {
-    type: 'return',
-    label: 'Return',
-    category: 'Functions',
-    description: 'Return from the current function with an optional value.',
-    icon: 'CornerUpLeft',
-    defaults: {},
-    inPalette: true,
-  },
-};
-
-export const PALETTE_GROUPS: Array<{ category: NodeCategory; types: NodeType[] }> = [
-  { category: 'Flow Control', types: ['branch', 'sequence', 'forLoop', 'whileLoop', 'print'] },
-  { category: 'Data', types: ['literal', 'binary', 'unary', 'math', 'stringLength'] },
-  { category: 'Variables', types: ['setVar', 'getVar'] },
-  { category: 'Functions', types: ['call', 'return'] },
+/** Registry order is palette order; packs can be disabled from Settings. */
+export const NODE_PACKS: NodePack[] = [
+  eventPack,
+  flowPack,
+  dataPack,
+  listsPack,
+  variablesPack,
+  functionsPack,
 ];
 
-export const PALETTE_TYPES: NodeType[] = PALETTE_GROUPS.flatMap((g) => g.types);
+export const NODE_DEFS = Object.fromEntries(
+  NODE_PACKS.flatMap((pack) => Object.entries(pack.nodes))
+) as Record<NodeType, NodeDefinition>;
+
+export const PALETTE_GROUPS: Array<{ category: NodeCategory; types: NodeType[] }> = NODE_PACKS.filter(
+  (pack) => pack.inPalette
+).map((pack) => ({ category: pack.category, types: Object.keys(pack.nodes) as NodeType[] }));
+
+export const PALETTE_TYPES: NodeType[] = PALETTE_GROUPS.flatMap((group) => group.types);
+
+/** Which pack a node type belongs to, used by Settings and the palette filter. */
+export const NODE_PACK_BY_TYPE: Record<string, string> = Object.fromEntries(
+  NODE_PACKS.flatMap((pack) => Object.keys(pack.nodes).map((type) => [type, pack.id]))
+);
+
+export function isNodeTypeEnabled(type: NodeType, disabledPacks: readonly string[]): boolean {
+  const packId = NODE_PACK_BY_TYPE[type];
+  return !packId || !disabledPacks.includes(packId);
+}
+
+/** Palette groups with disabled packs removed; existing nodes keep working. */
+export function paletteGroups(disabledPacks: readonly string[]): Array<{ category: NodeCategory; types: NodeType[] }> {
+  return NODE_PACKS.filter((pack) => pack.inPalette && !disabledPacks.includes(pack.id)).map((pack) => ({
+    category: pack.category,
+    types: Object.keys(pack.nodes) as NodeType[],
+  }));
+}
 
 export const PIN_COLORS: Record<string, string> = {
   exec: '#e8e9eb',
@@ -188,6 +65,7 @@ export const PIN_COLORS: Record<string, string> = {
   float: '#a6c74a',
   bool: '#7a2424',
   string: '#cf54ad',
+  list: '#d98a5b',
   any: '#c7ccd4',
 };
 
@@ -298,6 +176,49 @@ export function getNodePins(
           { id: 'body', label: 'Body', kind: 'exec' },
           { id: 'completed', label: 'Completed', kind: 'exec' },
         ],
+      };
+    case 'forEach': {
+      const itemName = typeof params.itemName === 'string' && params.itemName ? params.itemName : 'item';
+      return {
+        inputs: [execIn, { id: 'list', label: 'List', kind: 'data', type: 'list' }],
+        outputs: [
+          { id: 'body', label: 'Body', kind: 'exec' },
+          { id: 'completed', label: 'Completed', kind: 'exec' },
+          { id: 'item', label: itemName, kind: 'data', type: 'int' },
+        ],
+      };
+    }
+    case 'loopBreak':
+    case 'loopContinue':
+      return { inputs: [execIn], outputs: [] };
+    case 'listLiteral':
+      return { inputs: [], outputs: [{ id: 'out', label: 'List', kind: 'data', type: 'list' }] };
+    case 'listGet':
+      return {
+        inputs: [
+          { id: 'list', label: 'List', kind: 'data', type: 'list' },
+          { id: 'index', label: 'Index', kind: 'data', type: 'int' },
+        ],
+        outputs: [{ id: 'out', label: 'Item', kind: 'data', type: 'int' }],
+      };
+    case 'listLength':
+      return {
+        inputs: [{ id: 'list', label: 'List', kind: 'data', type: 'list' }],
+        outputs: [{ id: 'out', label: 'Count', kind: 'data', type: 'int' }],
+      };
+    case 'listPush':
+      return {
+        inputs: [execIn, { id: 'value', label: 'Value', kind: 'data', type: 'int' }],
+        outputs: [execOut],
+      };
+    case 'listSet':
+      return {
+        inputs: [
+          execIn,
+          { id: 'index', label: 'Index', kind: 'data', type: 'int' },
+          { id: 'value', label: 'Value', kind: 'data', type: 'int' },
+        ],
+        outputs: [execOut],
       };
     case 'print':
       return {
@@ -425,6 +346,26 @@ export function getNodeTitle(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[
       return 'For Loop';
     case 'whileLoop':
       return 'While Loop';
+    case 'forEach':
+      return 'For Each';
+    case 'loopBreak':
+      return 'Break';
+    case 'loopContinue':
+      return 'Continue';
+    case 'listLiteral':
+      return 'List';
+    case 'listGet':
+      return 'List Item';
+    case 'listPush': {
+      const v = getVariable(graph, p.variableId);
+      return v ? `Push to ${v.name}` : 'List Push';
+    }
+    case 'listSet': {
+      const v = getVariable(graph, p.variableId);
+      return v ? `Set ${v.name} item` : 'Set List Item';
+    }
+    case 'listLength':
+      return 'List Length';
     case 'print':
       return 'Print';
     case 'literal': {
@@ -467,10 +408,15 @@ export function nodeTone(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[]): 
     case 'branch':
     case 'sequence':
     case 'forLoop':
+    case 'forEach':
     case 'whileLoop':
+    case 'loopBreak':
+    case 'loopContinue':
       return 'flow';
     case 'print':
     case 'setVar':
+    case 'listPush':
+    case 'listSet':
     case 'return':
       return 'impure';
     case 'getVar':
@@ -479,6 +425,9 @@ export function nodeTone(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[]): 
     case 'unary':
     case 'math':
     case 'stringLength':
+    case 'listLiteral':
+    case 'listGet':
+    case 'listLength':
       return 'pure';
     case 'call': {
       const fn = getFunction(graphs, node.data.params.functionId);

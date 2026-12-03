@@ -1,4 +1,4 @@
-export type DataType = 'int' | 'float' | 'bool' | 'string';
+export type DataType = 'int' | 'float' | 'bool' | 'string' | 'list';
 export type PinType = DataType | 'any';
 export type ValueType = DataType | 'void';
 
@@ -12,6 +12,9 @@ export type LanguageId =
   | 'go'
   | 'rust';
 
+/** Bumped when the persisted project shape changes in a way that needs migration. */
+export const PROJECT_SCHEMA_VERSION = 1;
+
 export const LANGUAGE_IDS: LanguageId[] = [
   'python',
   'javascript',
@@ -24,7 +27,8 @@ export const LANGUAGE_IDS: LanguageId[] = [
 ];
 
 export interface LanguageInfo {
-  id: LanguageId;
+  /** A built-in id or an addon language id. */
+  id: string;
   label: string;
   filename: string;
   extension: string;
@@ -100,7 +104,14 @@ export interface GraphDoc {
 export interface Project {
   id: string;
   name: string;
-  targetLanguage: LanguageId;
+  /** Present on files written by 0.1.0 and later; older files are migrated on load. */
+  schemaVersion?: number;
+  targetLanguage: string;
+  /**
+   * Header lines the user wrote (imports, includes, using directives), kept
+   * verbatim per target language so a round-trip cannot silently drop them.
+   */
+  directives?: Record<string, string[]>;
   graphs: GraphDoc[];
   activeGraphId: string;
   createdAt: number;
@@ -123,7 +134,15 @@ export type NodeType =
   | 'setVar'
   | 'getVar'
   | 'call'
-  | 'return';
+  | 'return'
+  | 'listLiteral'
+  | 'listGet'
+  | 'listPush'
+  | 'listSet'
+  | 'listLength'
+  | 'forEach'
+  | 'loopBreak'
+  | 'loopContinue';
 
 export type BinaryOp = '+' | '-' | '*' | '/' | '%' | '==' | '!=' | '<' | '<=' | '>' | '>=' | '&&' | '||';
 export type UnaryOp = 'not' | 'neg';

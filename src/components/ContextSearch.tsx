@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Search, X } from 'lucide-react';
 import type { GraphNode, NodeType } from '../types';
-import { NODE_DEFS, getNodePins, PALETTE_GROUPS } from '../nodes';
-import { useActiveGraph, useActiveProject } from '../store';
+import { NODE_DEFS, getNodePins, paletteGroups } from '../nodes';
+import { useActiveGraph, useActiveProject, useAppStore } from '../store';
 import { canConnect } from '../compiler/ir';
 import { deepClone } from '../util';
 import { NODE_ICONS } from './icons';
@@ -18,7 +18,8 @@ interface Props {
 function compatibleTypes(
   source: { nodeId: string; handle: string } | undefined,
   graph: ReturnType<typeof useActiveGraph>,
-  graphs: ReturnType<typeof useActiveProject>['graphs']
+  graphs: ReturnType<typeof useActiveProject>['graphs'],
+  groups: Array<{ category: string; types: NodeType[] }>
 ): Set<NodeType> | null {
   if (!source) return null;
   const sourceNode = graph.nodes.find((n) => n.id === source.nodeId);
@@ -26,7 +27,7 @@ function compatibleTypes(
   const sourcePin = getNodePins(sourceNode, graph, graphs).outputs.find((p) => p.id === source.handle);
   if (!sourcePin) return null;
   const result = new Set<NodeType>();
-  for (const group of PALETTE_GROUPS) {
+  for (const group of groups) {
     for (const type of group.types) {
       if (type === 'return' && graph.kind === 'main') continue;
       if ((type === 'setVar' || type === 'getVar') && !graph.variables.length) continue;
@@ -52,17 +53,22 @@ function compatibleTypes(
 export function ContextSearch({ screen, flow, source, onPick, onClose }: Props) {
   const graph = useActiveGraph();
   const project = useActiveProject();
+  const disabledPacks = useAppStore((s) => s.disabledPacks);
+  const availableGroups = useMemo(() => paletteGroups(disabledPacks), [disabledPacks]);
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const compatible = useMemo(() => compatibleTypes(source, graph, project.graphs), [source, graph, project.graphs]);
+  const compatible = useMemo(
+    () => compatibleTypes(source, graph, project.graphs, availableGroups),
+    [source, graph, project.graphs, availableGroups]
+  );
   const sourceNode = source ? graph.nodes.find((n) => n.id === source.nodeId) : undefined;
   const sourcePin = source && sourceNode ? getNodePins(sourceNode, graph, project.graphs).outputs.find((p) => p.id === source.handle) : undefined;
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return PALETTE_GROUPS.map((group) => ({
+    return availableGroups.map((group) => ({
       ...group,
       types: group.types.filter((type) => {
         if (compatible && !compatible.has(type)) return false;
@@ -74,7 +80,7 @@ export function ContextSearch({ screen, flow, source, onPick, onClose }: Props) 
         return `${def.label} ${def.category} ${def.description}`.toLowerCase().includes(q);
       }),
     })).filter((g) => g.types.length);
-  }, [compatible, graph.kind, graph.variables.length, project.graphs, query]);
+  }, [compatible, graph.kind, graph.variables.length, project.graphs, query, availableGroups]);
 
   const flat = groups.flatMap((g) => g.types);
   useEffect(() => {

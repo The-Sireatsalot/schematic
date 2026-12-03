@@ -13,6 +13,8 @@ import { getFunction, getNodePins, getVariable, mathArity, connectionAllowed } f
 import {
   buildBinary,
   buildCall,
+  buildIndex,
+  buildList,
   buildMath,
   buildUnary,
   defaultCode,
@@ -24,7 +26,7 @@ import {
   type Stmt,
   typeOf,
 } from './ir';
-import { getEmitter } from './emitters';
+import { emitProgramFor } from '../languages';
 
 interface Ctx {
   graph: GraphDoc;
@@ -111,11 +113,24 @@ function validateGraph(graph: GraphDoc, graphs: GraphDoc[], addDiag: (m: string,
       const op = n.data.params.op;
       if (typeof op !== 'string') addDiag('Choose an operator.', n.id);
     }
+    if (n.type === 'listPush' || n.type === 'listSet') {
+      const v = getVariable(graph, n.data.params.variableId);
+      if (!v) addDiag('Choose a list variable for this node.', n.id);
+      else if (v.type !== 'list') addDiag(`"${v.name}" is not a list.`, n.id);
+    }
+    if (n.type === 'forEach') {
+      const item = String(n.data.params.itemName ?? '');
+      if (!validIdentifier(item) || RESERVED_WORDS.has(item)) {
+        addDiag(`Loop item "${item}" is not a usable identifier.`, n.id);
+      } else if (names.has(item)) {
+        addDiag(`Loop item "${item}" collides with a variable or parameter.`, n.id);
+      }
+    }
   }
   // Function names / identifiers are checked by the project compiler.
 }
 
-export function compileProject(project: Project, language: LanguageId): CompileOutput {
+export function compileProject(project: Project, language: string): CompileOutput {
   const diagnostics: Diagnostic[] = [];
   let diagCounter = 0;
   const addDiagFor = (graphId: string) => (message: string, nodeId?: string, severity: 'error' | 'warning' = 'error') => {
@@ -195,10 +210,9 @@ export function compileProject(project: Project, language: LanguageId): CompileO
   }
 
   const program: Program = { main, functions };
-  const emitter = getEmitter(language);
   let code = '';
   try {
-    code = emitter.emitProgram(program);
+    code = emitProgramFor(language, program, project.directives?.[language] ?? []);
   } catch (err) {
     diagnostics.push({
       id: `d${diagCounter++}`,
@@ -370,6 +384,46 @@ function compileGraphFunction(
         }
         return { k: 'var', name: indexName, type: 'int' };
       }
+      case 'forEach': {
+        const itemName = String(p.itemName || 'item');
+        const active = ctx.loopStack.some((l) => l.nodeId === node.id);
+        if (!active) {
+          addDiag(`Loop item "${itemName}" can only be used inside its loop body.`, node.id);
+        }
+        return { k: 'var', name: itemName, type: 'int' };
+      }
+      case 'listLiteral': {
+        const items = String(p.items ?? '')
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0);
+        const exprs: Expr[] = [];
+        for (const item of items) {
+          if (!/^-?\d+$/.test(item)) {
+            addDiag('List items must be whole numbers separated by commas.', node.id);
+            return { k: 'list', items: [] };
+          }
+          exprs.push({ k: 'int', value: Number.parseInt(item, 10) });
+        }
+        const built = buildList(exprs);
+        built.errors.forEach((m) => addDiag(m, node.id));
+        return built.expr ?? { k: 'list', items: [] };
+      }
+      case 'listGet': {
+        const target = inputExpr(node, 'list', 'list');
+        const at = inputExpr(node, 'index', 'int');
+        const built = buildIndex(target, at);
+        built.errors.forEach((m) => addDiag(m, node.id));
+        return built.expr ?? fallback(expected);
+      }
+      case 'listLength': {
+        const target = inputExpr(node, 'list', 'list');
+        if (typeOf(target) !== 'list') {
+          addDiag('List Length needs a list input.', node.id);
+          return { k: 'len', arg: { k: 'list', items: [] } };
+        }
+        return { k: 'len', arg: target };
+      }
       default:
         addDiag(`Node type ${node.type} does not produce a value.`, node.id);
         return fallback(expected);
@@ -442,9 +496,61 @@ function compileGraphFunction(
       case 'whileLoop': {
         const cond = inputExpr(node, 'cond', 'bool');
         if (typeOf(cond) !== 'bool') addDiag('While condition must be a boolean.', node.id);
+        ctx.loopStack.push({ nodeId: node.id, indexName: '' });
         const body = compileFromPin(node.id, 'body', depth);
+        ctx.loopStack.pop();
         const completed = compileFromPin(node.id, 'completed', depth);
         return [{ k: 'while', cond, body }, ...completed];
+      }
+      case 'forEach': {
+        const itemName = String(p.itemName || 'item');
+        if (!validIdentifier(itemName)) addDiag('For Each item name is invalid.', node.id);
+        if (ctx.loopStack.some((l) => l.indexName === itemName)) {
+          addDiag(`Loop item "${itemName}" is already used by an enclosing loop.`, node.id);
+        }
+        const localsAndParams = new Set([...graph.variables.map((v) => v.name), ...graph.params.map((x) => x.name)]);
+        if (localsAndParams.has(itemName)) {
+          addDiag(`Loop item "${itemName}" collides with a variable or parameter.`, node.id);
+        }
+        const iterable = inputExpr(node, 'list', 'list');
+        if (typeOf(iterable) !== 'list') addDiag('For Each needs a list to iterate.', node.id);
+        ctx.loopStack.push({ nodeId: node.id, indexName: itemName });
+        const body = compileFromPin(node.id, 'body', depth);
+        ctx.loopStack.pop();
+        const completed = compileFromPin(node.id, 'completed', depth);
+        return [{ k: 'foreach', name: itemName, iterable, body }, ...completed];
+      }
+      case 'loopBreak':
+      case 'loopContinue': {
+        if (!ctx.loopStack.length) {
+          addDiag(`${node.type === 'loopBreak' ? 'break' : 'continue'} can only be used inside a loop.`, node.id);
+        }
+        return [{ k: node.type === 'loopBreak' ? 'break' : 'continue' }];
+      }
+      case 'listPush': {
+        const v = getVariable(graph, p.variableId);
+        if (!v || v.type !== 'list') {
+          addDiag('List Push needs a list variable.', node.id);
+          return [...compileFromPin(node.id, 'out', depth)];
+        }
+        const value = inputExpr(node, 'value', 'int');
+        return [
+          { k: 'push', target: { k: 'var', name: v.name, type: 'list' }, value },
+          ...compileFromPin(node.id, 'out', depth),
+        ];
+      }
+      case 'listSet': {
+        const v = getVariable(graph, p.variableId);
+        if (!v || v.type !== 'list') {
+          addDiag('Set List Item needs a list variable.', node.id);
+          return [...compileFromPin(node.id, 'out', depth)];
+        }
+        const at = inputExpr(node, 'index', 'int');
+        const value = inputExpr(node, 'value', 'int');
+        return [
+          { k: 'setIndex', target: { k: 'var', name: v.name, type: 'list' }, at, value },
+          ...compileFromPin(node.id, 'out', depth),
+        ];
       }
       case 'print': {
         const value = inputExpr(node, 'value', 'any');

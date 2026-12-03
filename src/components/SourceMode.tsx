@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, Code2, FileCode2, RotateCcw, Wand2 } from 'lucide-react';
 import type { CompileOutput } from '../types';
-import { LANGUAGES } from '../types';
+import { isImportableLanguage, languageInfo } from '../languages';
 import { useActiveProject, useAppStore } from '../store';
 import { CodeEditor } from '../editor/CodeEditor';
 import { classNames } from '../util';
@@ -17,7 +17,8 @@ export function SourceMode({ compiled }: Props) {
   const setSourceDraft = useAppStore((s) => s.setSourceDraft);
   const revertSource = useAppStore((s) => s.revertSource);
   const applySource = useAppStore((s) => s.applySource);
-  const language = LANGUAGES[project.targetLanguage];
+  const language = languageInfo(project.targetLanguage);
+  const importable = isImportableLanguage(project.targetLanguage);
   const dirty = sourceDraft !== sourceBase;
   const errors = sourceIssues.filter((i) => i.severity === 'error');
 
@@ -40,13 +41,17 @@ export function SourceMode({ compiled }: Props) {
         </div>
         <div className="source-hint">
           <Code2 size={13} />
-          <span>Edit or paste code, then apply it to rebuild the graphs.</span>
+          <span>
+            {importable
+              ? 'Edit or paste code, then apply it to rebuild the graphs.'
+              : 'This target is emit-only: Schematic can generate it but cannot import it back.'}
+          </span>
         </div>
         <div className="source-actions">
           <button className="button ghost" onClick={revertSource} disabled={!dirty}>
             <RotateCcw size={13} /> Revert
           </button>
-          <button className="button primary" onClick={() => applySource()} disabled={!dirty}>
+          <button className="button primary" onClick={() => applySource()} disabled={!dirty || !importable}>
             <Wand2 size={13} /> Apply to Graph
           </button>
         </div>

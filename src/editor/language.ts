@@ -7,9 +7,7 @@ import { rust } from '@codemirror/lang-rust';
 import { StreamLanguage } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
 import { csharp } from '@codemirror/legacy-modes/mode/clike';
-import type { LanguageId } from '../types';
-
-export function languageExtension(language: LanguageId): Extension {
+export function languageExtension(language: string): Extension {
   switch (language) {
     case 'python':
       return python();
@@ -27,5 +25,7 @@ export function languageExtension(language: LanguageId): Extension {
       return go();
     case 'rust':
       return rust();
+    default:
+      return [];
   }
 }

@@ -14,6 +14,11 @@ release/
 tmp/
 *.log
 
+# Playwright artifacts
+test-results/
+playwright-report/
+blob-report/
+
 # Editor / OS noise
 .DS_Store
 Thumbs.db

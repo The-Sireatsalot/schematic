@@ -1,6 +1,6 @@
 import type { DataType, GraphDoc, GraphEdge, GraphNode, LanguageId, ValueType } from '../types';
 import type { CompiledFunc, Expr, LocalVar, Program, Stmt } from './ir';
-import { buildBinary, buildCall, buildMath, buildUnary, defaultValue, typeOf } from './ir';
+import { BOOL_TEXT_FN, buildBinary, buildCall, buildIndex, buildList, buildMath, buildUnary, defaultValue, typeOf } from './ir';
 import type { RawExpr, RawFunc, RawStmt, RawType, SourceIssue } from './exprParser';
 
 type ResolvedFn = { name: string; params: FunctionParamDef[]; ret: ValueType; isMain: boolean };
@@ -133,10 +133,10 @@ function mathCallOf(raw: RawExpr): CallInfo | null {
 }
 
 function rawMemberLength(raw: RawExpr): RawExpr | null {
-  if (raw.k === 'member' && (raw.name === 'length' || raw.name === 'Length' || raw.name === 'len')) return raw.object;
+  if (raw.k === 'member' && ['length', 'Length', 'len', 'Count'].includes(raw.name)) return raw.object;
   if (raw.k === 'call') {
     if (raw.callee.k === 'name' && raw.callee.name === 'len' && raw.args.length === 1) return raw.args[0];
-    if (raw.callee.k === 'member' && ['length', 'len', 'size', 'Length'].includes(raw.callee.name) && raw.args.length === 0) {
+    if (raw.callee.k === 'member' && ['length', 'len', 'size', 'Length', 'Count'].includes(raw.callee.name) && raw.args.length === 0) {
       return raw.callee.object;
     }
   }
@@ -205,11 +205,15 @@ function typeFromRawValue(raw: RawExpr, env: Map<string, DataType>, signatures: 
     }
     case 'cast':
       return raw.target;
+    case 'list':
+      return 'list';
+    case 'index':
+      return 'int';
   }
 }
 
 function concreteType(t: RawType, fallback: DataType = 'int'): DataType {
-  if (t === 'int' || t === 'float' || t === 'bool' || t === 'string') return t;
+  if (t === 'int' || t === 'float' || t === 'bool' || t === 'string' || t === 'list') return t;
   if (t === 'number') return fallback;
   return fallback;
 }
@@ -218,7 +222,7 @@ function inferDeclType(rawType: RawType, init: RawExpr | undefined, env: Map<str
   if (rawType !== 'unknown' && rawType !== 'number' && rawType !== 'void') return rawType;
   if (init) {
     const hint = typeFromRawValue(init, env, signatures);
-    if (hint === 'int' || hint === 'float' || hint === 'bool' || hint === 'string') return hint;
+    if (hint === 'int' || hint === 'float' || hint === 'bool' || hint === 'string' || hint === 'list') return hint;
   }
   if (rawType === 'number' && (lang === 'javascript' || lang === 'typescript')) return 'int';
   return 'int';
@@ -235,6 +239,8 @@ function isDefaultFor(expr: Expr, type: DataType): boolean {
       return expr.k === 'bool' && expr.value === false;
     case 'string':
       return expr.k === 'str' && expr.value === '';
+    case 'list':
+      return expr.k === 'list' && expr.items.length === 0;
   }
   return false;
 }
@@ -466,6 +472,28 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
     return { k: 'str', value: '' };
   }
 
+  if (raw.k === 'call' && raw.callee.k === 'member' && raw.callee.name === 'new' && memberObjectName(raw.callee.object) === 'Vec' && raw.args.length === 0) {
+    return { k: 'list', items: [] };
+  }
+
+  // Iteration adapters the emitters add are transparent when reading the source back.
+  if (
+    raw.k === 'call' &&
+    raw.callee.k === 'member' &&
+    ['clone', 'iter', 'copied', 'to_vec'].includes(raw.callee.name) &&
+    raw.args.length === 0
+  ) {
+    return lowerExpr(raw.callee.object, ctx);
+  }
+
+  // The generated boolean-to-text helper is unwrapped back to the boolean itself.
+  if (raw.k === 'call' && raw.callee.k === 'name' && raw.callee.name === BOOL_TEXT_FN && raw.args.length === 1) {
+    const inner = lowerExpr(raw.args[0], ctx);
+    if (!inner) return null;
+    if (typeOf(inner) !== 'bool') issue(ctx, 'Only a boolean can be shown as text.', raw.line);
+    return inner;
+  }
+
   const format = formatCallArgs(raw);
   if (format) {
     const values = format.values;
@@ -487,6 +515,25 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
   }
 
   switch (raw.k) {
+    case 'list': {
+      const items: Expr[] = [];
+      for (const item of raw.items) {
+        const lowered = lowerExpr(item, ctx);
+        if (!lowered) return null;
+        items.push(lowered);
+      }
+      const built = buildList(items);
+      for (const e of built.errors) issue(ctx, e, raw.line);
+      return built.expr;
+    }
+    case 'index': {
+      const target = lowerExpr(raw.target, ctx);
+      const at = lowerExpr(raw.at, ctx);
+      if (!target || !at) return null;
+      const built = buildIndex(target, at);
+      for (const e of built.errors) issue(ctx, e, raw.line);
+      return built.expr;
+    }
     case 'num':
       return raw.isFloat ? { k: 'float', value: raw.value } : { k: 'int', value: Math.trunc(raw.value) };
     case 'str':
@@ -527,6 +574,14 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
       return built.expr;
     }
     case 'call': {
+      if (raw.callee.k === 'member' && raw.callee.name === 'get' && raw.args.length === 1) {
+        const target = lowerExpr(raw.callee.object, ctx);
+        const at = lowerExpr(raw.args[0], ctx);
+        if (!target || !at) return null;
+        const built = buildIndex(target, at);
+        for (const e of built.errors) issue(ctx, e, raw.line);
+        return built.expr;
+      }
       if (raw.callee.k === 'name') {
         const target = ctx.signatures.get(raw.callee.name);
         if (!target) {
@@ -597,6 +652,15 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
       }
       case 'assign': {
         if (!raw.name || !raw.expr) break;
+        // Go models append as an assignment: xs = append(xs, value).
+        if (raw.expr.k === 'call' && raw.expr.callee.k === 'name' && raw.expr.callee.name === 'append' && raw.expr.args.length === 2) {
+          const target = lowerExpr(raw.expr.args[0], ctx);
+          const value = lowerExpr(raw.expr.args[1], ctx);
+          if (!target || !value) break;
+          if (typeOf(target) !== 'list') issue(ctx, 'append needs a list.', line);
+          out.push({ k: 'push', target, value });
+          break;
+        }
         let type = ctx.env.get(raw.name);
         if (!type) {
           if (ctx.lang === 'python') {
@@ -639,7 +703,10 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
         const cond = lowerExpr(raw.cond, ctx);
         if (!cond) break;
         if (typeOf(cond) !== 'bool') issue(ctx, 'While condition must be a boolean.', line);
-        out.push({ k: 'while', cond, body: lowerStatements(raw.body ?? [], ctx, params) });
+        ctx.loopNames.push('');
+        const body = lowerStatements(raw.body ?? [], ctx, params);
+        ctx.loopNames.pop();
+        out.push({ k: 'while', cond, body });
         break;
       }
       case 'for': {
@@ -660,6 +727,49 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
         out.push({ k: 'for', index: raw.index, first, last, step: raw.step, body });
         break;
       }
+      case 'push': {
+        if (!raw.name || !raw.expr) break;
+        const target = ctx.env.has(raw.name) ? lowerExpr({ k: 'id', name: raw.name, line }, ctx) : null;
+        const value = lowerExpr(raw.expr, ctx);
+        if (!target || !value) break;
+        out.push({ k: 'push', target, value });
+        break;
+      }
+      case 'setIndex': {
+        if (!raw.name || !raw.at || !raw.expr) break;
+        const target = ctx.env.has(raw.name) ? lowerExpr({ k: 'id', name: raw.name, line }, ctx) : null;
+        const at = lowerExpr(raw.at, ctx);
+        const value = lowerExpr(raw.expr, ctx);
+        if (!target || !at || !value) break;
+        out.push({ k: 'setIndex', target, at, value });
+        break;
+      }
+      case 'foreach': {
+        if (!raw.item || !raw.iterable) break;
+        const iterable = lowerExpr(raw.iterable, ctx);
+        if (!iterable) break;
+        if (typeOf(iterable) !== 'list') issue(ctx, 'A for-each loop needs a list.', line);
+        if (params.some((p) => p.name === raw.item) || ctx.localNames.has(raw.item) || ctx.loopNames.includes(raw.item!)) {
+          issue(ctx, `Loop item \"${raw.item}\" collides with another variable.`, line);
+          break;
+        }
+        ctx.env.set(raw.item, 'int');
+        ctx.loopNames.push(raw.item);
+        const body = lowerStatements(raw.body ?? [], ctx, params);
+        ctx.loopNames.pop();
+        ctx.env.delete(raw.item);
+        out.push({ k: 'foreach', name: raw.item, iterable, body });
+        break;
+      }
+      case 'break':
+      case 'continue': {
+        if (!ctx.loopNames.length) {
+          issue(ctx, `${raw.k} can only be used inside a loop.`, line);
+          break;
+        }
+        out.push({ k: raw.k });
+        break;
+      }
       case 'return': {
         if (ctx.isMain) break;
         if (ctx.func.ret === 'void') {
@@ -678,6 +788,26 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
       }
       case 'call': {
         if (!raw.expr || raw.expr.k !== 'call') break;
+        if (raw.expr.callee.k === 'member') {
+          const method = raw.expr.callee.name;
+          const receiver = raw.expr.callee.object;
+          if (['append', 'push', 'Add', 'add', 'push_back'].includes(method) && raw.expr.args.length === 1) {
+            const target = lowerExpr(receiver, ctx);
+            const value = lowerExpr(raw.expr.args[0], ctx);
+            if (!target || !value) break;
+            if (typeOf(target) !== 'list') issue(ctx, 'Only a list can be appended to.', line);
+            out.push({ k: 'push', target, value });
+            break;
+          }
+          if (method === 'set' && raw.expr.args.length === 2) {
+            const target = lowerExpr(receiver, ctx);
+            const at = lowerExpr(raw.expr.args[0], ctx);
+            const value = lowerExpr(raw.expr.args[1], ctx);
+            if (!target || !at || !value) break;
+            out.push({ k: 'setIndex', target, at, value });
+            break;
+          }
+        }
         const targetName = raw.expr.callee.k === 'name' ? raw.expr.callee.name : null;
         const target = targetName ? ctx.signatures.get(targetName) : null;
         if (!target) {
@@ -843,7 +973,7 @@ class GraphBuilder {
     this.addEdge(source.nodeId, source.handle, target, targetHandle, kind, type);
   }
 
-  private exprNode(e: Expr, x: number, y: number, loopScope: Map<string, string>): PinRef | null {
+  private exprNode(e: Expr, x: number, y: number, loopScope: Map<string, PinRef>): PinRef | null {
     switch (e.k) {
       case 'int': {
         const id = this.addNode('literal', { valueType: 'int', value: String(e.value) }, x, y);
@@ -862,8 +992,8 @@ class GraphBuilder {
         return { nodeId: id, handle: 'out', type: 'string' };
       }
       case 'var': {
-        const loopId = loopScope.get(e.name);
-        if (loopId) return { nodeId: loopId, handle: 'index', type: 'int' };
+        const loop = loopScope.get(e.name);
+        if (loop) return loop;
         const param = this.doc.params.find((p) => p.name === e.name);
         if (param) return { nodeId: this.entryId, handle: `p:${param.id}`, type: param.type };
         const varId = this.varByName.get(e.name);
@@ -901,9 +1031,35 @@ class GraphBuilder {
         return { nodeId: id, handle: 'out', type: e.type };
       }
       case 'len': {
+        if (typeOf(e.arg) === 'list') {
+          const id = this.addNode('listLength', {}, x, y);
+          const list = this.exprNode(e.arg, x - 280, y, loopScope);
+          this.connect(list, id, 'list', 'data', 'list');
+          return { nodeId: id, handle: 'out', type: 'int' };
+        }
         const id = this.addNode('stringLength', {}, x, y);
         const value = this.exprNode(e.arg, x - 280, y, loopScope);
         this.connect(value, id, 'value', 'data', typeOf(e.arg));
+        return { nodeId: id, handle: 'out', type: 'int' };
+      }
+      case 'list': {
+        const parts: string[] = [];
+        for (const item of e.items) {
+          if (item.k !== 'int') {
+            this.issues.push({ message: 'Only whole numbers can be written inside a list literal.', line: 1, column: 1, severity: 'error' });
+            return null;
+          }
+          parts.push(String(item.value));
+        }
+        const id = this.addNode('listLiteral', { items: parts.join(', ') }, x, y);
+        return { nodeId: id, handle: 'out', type: 'list' };
+      }
+      case 'index': {
+        const id = this.addNode('listGet', {}, x, y);
+        const list = this.exprNode(e.target, x - 280, y - 80, loopScope);
+        const at = this.exprNode(e.at, x - 280, y + 70, loopScope);
+        this.connect(list, id, 'list', 'data', 'list');
+        this.connect(at, id, 'index', 'data', 'int');
         return { nodeId: id, handle: 'out', type: 'int' };
       }
       case 'call': {
@@ -926,7 +1082,7 @@ class GraphBuilder {
     }
   }
 
-  private stmtNode(s: Stmt, x: number, y: number, loopScope: Map<string, string>): { id: string; continuation: PinRef | null; terminal?: boolean } {
+  private stmtNode(s: Stmt, x: number, y: number, loopScope: Map<string, PinRef>): { id: string; continuation: PinRef | null; terminal?: boolean } {
     switch (s.k) {
       case 'set': {
         const varId = this.varByName.get(s.name);
@@ -966,6 +1122,43 @@ class GraphBuilder {
         }
         return { id, continuation: { nodeId: id, handle: 'out' } };
       }
+      case 'push': {
+        if (s.target.k !== 'var') {
+          this.issues.push({ message: 'Only a list variable can be pushed to.', line: 1, column: 1, severity: 'error' });
+          return { id: '', continuation: null };
+        }
+        const varId = this.varByName.get(s.target.name);
+        if (!varId) {
+          this.issues.push({ message: `List "${s.target.name}" is missing from the graph.`, line: 1, column: 1, severity: 'error' });
+          return { id: '', continuation: null };
+        }
+        const id = this.addNode('listPush', { variableId: varId }, x, y);
+        const value = this.exprNode(s.value, x - 300, y - 150, loopScope);
+        this.connect(value, id, 'value', 'data', 'int');
+        return { id, continuation: { nodeId: id, handle: 'out' } };
+      }
+      case 'setIndex': {
+        if (s.target.k !== 'var') {
+          this.issues.push({ message: 'Only a list variable can be indexed.', line: 1, column: 1, severity: 'error' });
+          return { id: '', continuation: null };
+        }
+        const varId = this.varByName.get(s.target.name);
+        if (!varId) {
+          this.issues.push({ message: `List "${s.target.name}" is missing from the graph.`, line: 1, column: 1, severity: 'error' });
+          return { id: '', continuation: null };
+        }
+        const id = this.addNode('listSet', { variableId: varId }, x, y);
+        const at = this.exprNode(s.at, x - 300, y - 260, loopScope);
+        const value = this.exprNode(s.value, x - 300, y - 120, loopScope);
+        this.connect(at, id, 'index', 'data', 'int');
+        this.connect(value, id, 'value', 'data', 'int');
+        return { id, continuation: { nodeId: id, handle: 'out' } };
+      }
+      case 'break':
+      case 'continue': {
+        const id = this.addNode(s.k === 'break' ? 'loopBreak' : 'loopContinue', {}, x, y);
+        return { id, continuation: null, terminal: true };
+      }
       case 'return': {
         const id = this.addNode('return', {}, x, y);
         if (s.value) {
@@ -979,7 +1172,7 @@ class GraphBuilder {
     }
   }
 
-  buildBody(stmts: Stmt[], source: PinRef | null, startX: number, startY: number, loopScope: Map<string, string>): PinRef | null {
+  buildBody(stmts: Stmt[], source: PinRef | null, startX: number, startY: number, loopScope: Map<string, PinRef>): PinRef | null {
     let cursorX = startX;
     let cursor: PinRef | null = source;
     for (const s of stmts) {
@@ -1002,7 +1195,19 @@ class GraphBuilder {
         this.connect(first, id, 'first', 'data', 'int');
         this.connect(last, id, 'last', 'data', 'int');
         const inner = new Map(loopScope);
-        inner.set(s.index, id);
+        inner.set(s.index, { nodeId: id, handle: 'index', type: 'int' });
+        this.buildBody(s.body, { nodeId: id, handle: 'body' }, cursorX + 340, startY + 360, inner);
+        cursor = { nodeId: id, handle: 'completed' };
+        cursorX += 700;
+        continue;
+      }
+      if (s.k === 'foreach') {
+        const id = this.addNode('forEach', { itemName: s.name }, cursorX, startY);
+        if (cursor) this.connect(cursor, id, 'in', 'exec');
+        const iterable = this.exprNode(s.iterable, cursorX - 300, startY - 90, loopScope);
+        this.connect(iterable, id, 'list', 'data', 'list');
+        const inner = new Map(loopScope);
+        inner.set(s.name, { nodeId: id, handle: 'item', type: 'int' });
         this.buildBody(s.body, { nodeId: id, handle: 'body' }, cursorX + 340, startY + 360, inner);
         cursor = { nodeId: id, handle: 'completed' };
         cursorX += 700;
@@ -1036,6 +1241,9 @@ function isPureNode(node: GraphNode, graphs: GraphDoc[]): boolean {
     case 'math':
     case 'stringLength':
     case 'getVar':
+    case 'listLiteral':
+    case 'listGet':
+    case 'listLength':
       return true;
     case 'call': {
       const target = graphs.find((g) => g.kind === 'function' && g.id === node.data.params.functionId);
@@ -1058,8 +1266,9 @@ function estimatedNodeHeight(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[
   const pins = getNodePins(node, graph, graphs);
   const rows = Math.max(pins.inputs.length, pins.outputs.length);
   let params = 0;
-  if (node.type === 'literal') params = 58;
-  else if (node.type === 'forLoop') params = 46;
+  if (node.type === 'literal' || node.type === 'listLiteral') params = 58;
+  else if (node.type === 'forLoop' || node.type === 'forEach') params = 46;
+  else if (node.type === 'listPush' || node.type === 'listSet') params = 38;
   else if (
     node.type === 'binary' ||
     node.type === 'unary' ||
@@ -1168,28 +1377,35 @@ export interface ImportResult {
   graphs: GraphDoc[] | null;
   issues: SourceIssue[];
   program?: Program;
+  /** Header lines (imports/includes/using) captured from the source, verbatim. */
+  directives: string[];
 }
 
 export function importSource(code: string, lang: LanguageId): ImportResult {
   if (!code.trim()) {
-    return { graphs: null, issues: [{ message: 'Source is empty.', line: 1, column: 1, severity: 'error' }] };
+    return {
+      graphs: null,
+      issues: [{ message: 'Source is empty.', line: 1, column: 1, severity: 'error' }],
+      directives: [],
+    };
   }
   const parsed = parseSource(code, lang);
+  const directives = parsed.directives;
   const issues = [...parsed.issues];
   if (!parsed.funcs.length) {
     if (!issues.length) {
       issues.push({ message: 'No function definitions were found.', line: 1, column: 1, severity: 'error' });
     }
-    return { graphs: null, issues };
+    return { graphs: null, issues, directives };
   }
   const built = buildProgram(parsed.funcs, lang);
   issues.push(...built.issues);
   if (issues.some((i) => i.severity === 'error')) {
-    return { graphs: null, issues, program: built.program };
+    return { graphs: null, issues, program: built.program, directives };
   }
   const graphs = buildGraphs(built.program, issues);
   if (issues.some((i) => i.severity === 'error')) {
-    return { graphs: null, issues, program: built.program };
+    return { graphs: null, issues, program: built.program, directives };
   }
-  return { graphs, issues, program: built.program };
+  return { graphs, issues, program: built.program, directives };
 }

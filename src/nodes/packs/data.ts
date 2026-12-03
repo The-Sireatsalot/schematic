@@ -1,0 +1,56 @@
+import type { NodePack } from '../types';
+
+export const dataPack: NodePack = {
+  id: 'data',
+  label: 'Data',
+  category: 'Data',
+  description: 'Constants, operators and small numeric helpers.',
+  inPalette: true,
+  nodes: {
+  literal: {
+    type: 'literal',
+    label: 'Literal',
+    category: 'Data',
+    description: 'A constant value.',
+    icon: 'Type',
+    defaults: { valueType: 'int', value: '0' },
+    inPalette: true,
+  },
+  binary: {
+    type: 'binary',
+    label: 'Operator',
+    category: 'Data',
+    description: 'Arithmetic, comparison, or logic between two values.',
+    icon: 'Calculator',
+    defaults: { op: '+' },
+    inPalette: true,
+  },
+  unary: {
+    type: 'unary',
+    label: 'Unary',
+    category: 'Data',
+    description: 'Boolean not, or numeric negation.',
+    icon: 'FlipHorizontal2',
+    defaults: { op: 'not', numType: 'int' },
+    inPalette: true,
+  },
+  math: {
+    type: 'math',
+    label: 'Math',
+    category: 'Data',
+    description: 'A numeric function such as abs, min, max or sqrt.',
+    icon: 'Sigma',
+    defaults: { fn: 'abs', numType: 'int' },
+    inPalette: true,
+  },
+  stringLength: {
+    type: 'stringLength',
+    label: 'String Length',
+    category: 'Data',
+    description: 'The number of characters in a string.',
+    icon: 'Ruler',
+    defaults: {},
+    inPalette: true,
+  },
+  },
+};

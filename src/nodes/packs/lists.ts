@@ -1,0 +1,56 @@
+import type { NodePack } from '../types';
+
+export const listsPack: NodePack = {
+  id: 'lists',
+  label: 'Lists',
+  category: 'Lists',
+  description: 'Whole-number lists: literals, indexing, length, append and set.',
+  inPalette: true,
+  nodes: {
+  listLiteral: {
+    type: 'listLiteral',
+    label: 'List',
+    category: 'Lists',
+    description: 'A list of whole numbers written as comma-separated values.',
+    icon: 'List',
+    defaults: { items: '1, 2, 3' },
+    inPalette: true,
+  },
+  listGet: {
+    type: 'listGet',
+    label: 'List Item',
+    category: 'Lists',
+    description: 'Read the item at an index. The first item is index 0.',
+    icon: 'ListFilter',
+    defaults: {},
+    inPalette: true,
+  },
+  listPush: {
+    type: 'listPush',
+    label: 'List Push',
+    category: 'Lists',
+    description: 'Append a value to the end of a list variable.',
+    icon: 'ListPlus',
+    defaults: { variableId: '' },
+    inPalette: true,
+  },
+  listSet: {
+    type: 'listSet',
+    label: 'Set List Item',
+    category: 'Lists',
+    description: 'Replace the item at an index in a list variable.',
+    icon: 'ListChecks',
+    defaults: { variableId: '' },
+    inPalette: true,
+  },
+  listLength: {
+    type: 'listLength',
+    label: 'List Length',
+    category: 'Lists',
+    description: 'How many items a list holds.',
+    icon: 'Ruler',
+    defaults: {},
+    inPalette: true,
+  },
+  },
+};

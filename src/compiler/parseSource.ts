@@ -1,4 +1,5 @@
 import type { LanguageId } from '../types';
+import { BOOL_TEXT_FN } from './ir';
 import type { RawExpr, RawFunc, RawParam, RawStmt, RawType, SourceIssue } from './exprParser';
 import { parseExpressionText, rawTypeFromText } from './exprParser';
 
@@ -71,11 +72,91 @@ function stripTrailingSemicolon(text: string): string {
   return text.trim().replace(/;\s*$/, '').trim();
 }
 
+/**
+ * Drop the generated boolean-to-text helper so it is never imported as user
+ * code. Emitters regenerate it from the program, which keeps the round-trip
+ * byte-identical.
+ */
+function stripReservedHelpers(raw: string[], lang: LanguageId): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const masked = codeMask(stripComment(raw[i], lang));
+    if (!masked.includes(BOOL_TEXT_FN)) {
+      out.push(raw[i]);
+      continue;
+    }
+    const trim = masked.trim();
+    const nextTrim = i + 1 < raw.length ? codeMask(stripComment(raw[i + 1], lang)).trim() : '';
+    const isDefinition =
+      (trim.endsWith('{') || trim.endsWith(':')) || nextTrim.startsWith('{') || nextTrim.startsWith(')');
+    if (!isDefinition) {
+      out.push(raw[i]);
+      continue;
+    }
+    if (lang === 'python') {
+      const indent = leadingIndent(masked);
+      i++;
+      while (i < raw.length) {
+        const probe = codeMask(stripComment(raw[i], lang));
+        if (probe.trim() && leadingIndent(probe) <= indent) break;
+        i++;
+      }
+      i--;
+      continue;
+    }
+    let depth = 0;
+    let started = false;
+    for (; i < raw.length; i++) {
+      const probe = codeMask(stripComment(raw[i], lang));
+      for (const ch of probe) {
+        if (ch === '{') {
+          depth++;
+          started = true;
+        } else if (ch === '}') {
+          depth--;
+        }
+      }
+      if (started && depth <= 0) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Rewrite the list literal syntax each target uses into `[...]`, which the
+ * expression parser understands. Only whole-expression literals are rewritten;
+ * everything else already reads the same everywhere.
+ */
+function normaliseListSyntax(text: string, lang: LanguageId): string {
+  const out = text.trim();
+  switch (lang) {
+    case 'rust':
+      return out.replace(/^vec!\s*\[([\s\S]*)\]$/, '[$1]');
+    case 'go':
+      return out.replace(/^\[\][A-Za-z_]\w*\s*\{([\s\S]*)\}$/, '[$1]');
+    case 'csharp':
+      return out
+        .replace(/^new\s+List<[^>]*>\s*\{([\s\S]*)\}$/, '[$1]')
+        .replace(/^new\s+List<[^>]*>\s*\(\s*\)$/, '[]');
+    case 'java':
+      return out
+        .replace(/^new\s+ArrayList<[^>]*>\s*\(\s*List\.of\(([\s\S]*)\)\s*\)$/, '[$1]')
+        .replace(/^new\s+ArrayList<[^>]*>\s*\(\s*\)$/, '[]');
+    case 'cpp':
+      return out
+        .replace(/^(?:std::)?vector<[^>]*>\s*\{([\s\S]*)\}$/, '[$1]')
+        .replace(/^\{([\s\S]*)\}$/, '[$1]');
+    default:
+      return out;
+  }
+}
+
 function expandBraceLine(text: string): string[] {
   const out: string[] = [];
   let start = 0;
   let braceDepth = 0;
   let parenDepth = 0;
+  let literalDepth = 0;
   let inString: string | null = null;
   const push = (fragment: string) => {
     if (fragment.trim()) out.push(fragment);
@@ -91,9 +172,25 @@ function expandBraceLine(text: string): string[] {
       inString = ch;
       continue;
     }
+    if (literalDepth > 0) {
+      if (ch === '{') literalDepth++;
+      else if (ch === '}') literalDepth--;
+      continue;
+    }
     if (ch === '(' || ch === '[') parenDepth++;
     else if (ch === ')' || ch === ']') parenDepth = Math.max(0, parenDepth - 1);
     else if (ch === '{') {
+      // `= {`, `new List<int> {`, `[]int{` and similar open a list literal, not a
+      // statement block. Keeping them inline is what lets C#, C++ and Go
+      // literals survive a round-trip.
+      const prefix = text.slice(start, i).replace(/\s+$/, '');
+      const isLiteral =
+        !/=>\s*$/.test(prefix) &&
+        /(?:=|>|,|\(|\[|\]|\[\]\w+|\bnew\s+[\w.]+)$/.test(prefix);
+      if (isLiteral) {
+        literalDepth = 1;
+        continue;
+      }
       push(text.slice(start, i));
       out.push('{');
       braceDepth++;
@@ -115,9 +212,22 @@ function expandBraceLine(text: string): string[] {
   return out.length ? out : [text];
 }
 
-export function prepareLines(code: string, lang: LanguageId): LineInfo[] {
-  const raw = code.replace(/\r\n?/g, '\n').split('\n');
+export interface PreparedSource {
+  lines: LineInfo[];
+  /** Header lines the user wrote, kept verbatim for re-emission. */
+  directives: string[];
+}
+
+export function prepareLines(code: string, lang: LanguageId): PreparedSource {
+  const raw = stripReservedHelpers(code.replace(/\r\n?/g, '\n').split('\n'), lang);
   const lines: LineInfo[] = [];
+  const directives: string[] = [];
+  // Directive text is preserved exactly (minus trailing whitespace) so that
+  // graph -> code -> graph -> code stays byte-identical.
+  const keepDirective = (text: string) => {
+    const line = text.replace(/\s+$/, '');
+    if (line.trim()) directives.push(line);
+  };
   let inGoImport = false;
   let inJsImport = false;
   let skipIndent = -1;
@@ -125,30 +235,49 @@ export function prepareLines(code: string, lang: LanguageId): LineInfo[] {
     let text = stripComment(raw[i], lang);
     const indent = leadingIndent(text);
     const trim = text.trim();
-    if (lang === 'cpp' && trim.startsWith('#')) continue;
-    if ((lang === 'csharp' || lang === 'java') && /^(using|package|import)\b/.test(trim)) continue;
-    if (lang === 'cpp' && /^using\b/.test(trim)) continue;
+    if (lang === 'cpp' && trim.startsWith('#')) {
+      keepDirective(text);
+      continue;
+    }
+    if ((lang === 'csharp' || lang === 'java') && /^(using|package|import)\b/.test(trim)) {
+      keepDirective(text);
+      continue;
+    }
+    if (lang === 'cpp' && /^using\b/.test(trim)) {
+      keepDirective(text);
+      continue;
+    }
     if (lang === 'javascript' || lang === 'typescript') {
       if (inJsImport) {
+        keepDirective(text);
         if (trim.includes('}')) inJsImport = false;
         continue;
       }
       if (/^import\b/.test(trim)) {
+        keepDirective(text);
         if (trim.includes('{') && !trim.includes('}')) inJsImport = true;
         continue;
       }
     }
-    if (lang === 'rust' && (/^use\b/.test(trim) || /^#!?\[/.test(trim))) continue;
+    if (lang === 'rust' && (/^use\b/.test(trim) || /^#!?\[/.test(trim))) {
+      keepDirective(text);
+      continue;
+    }
     if (lang === 'go') {
       if (inGoImport) {
+        keepDirective(text);
         if (trim.startsWith(')')) inGoImport = false;
         continue;
       }
       if (trim.startsWith('import (')) {
+        keepDirective(text);
         inGoImport = true;
         continue;
       }
-      if (/^import\s+/.test(trim)) continue;
+      if (/^import\s+/.test(trim)) {
+        keepDirective(text);
+        continue;
+      }
       if (/^package\s+/.test(trim)) continue;
     }
     if (lang === 'python') {
@@ -158,7 +287,10 @@ export function prepareLines(code: string, lang: LanguageId): LineInfo[] {
           /* blank inside a skipped guard */
         } else continue;
       }
-      if (/^import\s+/.test(trim) || /^from\s+/.test(trim)) continue;
+      if (/^import\s+/.test(trim) || /^from\s+/.test(trim)) {
+        keepDirective(text);
+        continue;
+      }
       if (/^if\s+__name__\s*==\s*["']__main__["']\s*:/.test(trim)) {
         skipIndent = indent;
         continue;
@@ -173,7 +305,7 @@ export function prepareLines(code: string, lang: LanguageId): LineInfo[] {
       lines.push({ text: fragment, num: i + 1, indent: fragIndent });
     }
   }
-  return lines;
+  return { lines, directives };
 }
 
 /* ------------------------------------------------------------------ */
@@ -441,7 +573,7 @@ function findIfBlocks(lines: LineInfo[], headerIndex: number): IfBlocks | null {
 /* ------------------------------------------------------------------ */
 
 function parseExpr(text: string, lang: LanguageId, line: number, issues: SourceIssue[]): RawExpr | null {
-  const res = parseExpressionText(text, lang, line);
+  const res = parseExpressionText(normaliseListSyntax(text, lang), lang, line);
   if (res.errors.length) {
     issues.push(...res.errors);
     return null;
@@ -568,7 +700,45 @@ function parseBraceStatements(lines: LineInfo[], ctx: BraceCtx): RawStmt[] {
         continue;
       }
     }
+    if (/^foreach\b/.test(trim)) {
+      const each = parseForEachHeader(trim, ctx.lang, line.num, ctx.issues);
+      const open = findOpen(lines, i);
+      const close = open ? findClose(lines, open) : null;
+      if (!each || !open || !close) {
+        ctx.issues.push({ message: 'Could not parse this for-each loop.', line: line.num, column: line.indent + 1, severity: 'error' });
+        i = close ? close.close.line + 1 : i + 1;
+        continue;
+      }
+      out.push({
+        k: 'foreach',
+        line: line.num,
+        item: each.item,
+        iterable: each.iterable,
+        body: parseBraceStatements(close.body, ctx),
+      });
+      i = close.close.line + 1;
+      continue;
+    }
     if (/^for\b/.test(trim)) {
+      const each = parseForEachHeader(trim, ctx.lang, line.num, ctx.issues);
+      if (each) {
+        const open = findOpen(lines, i);
+        const close = open ? findClose(lines, open) : null;
+        if (!open || !close) {
+          ctx.issues.push({ message: 'Could not find the body of this for-each loop.', line: line.num, column: line.indent + 1, severity: 'error' });
+          i++;
+          continue;
+        }
+        out.push({
+          k: 'foreach',
+          line: line.num,
+          item: each.item,
+          iterable: each.iterable,
+          body: parseBraceStatements(close.body, ctx),
+        });
+        i = close.close.line + 1;
+        continue;
+      }
       const parsed = parseForHeader(trim, ctx.lang, line.num, ctx.issues);
       const open = findOpen(lines, i);
       const close = open ? findClose(lines, open) : null;
@@ -613,7 +783,7 @@ function parseBraceStatements(lines: LineInfo[], ctx: BraceCtx): RawStmt[] {
       continue;
     }
     if (/^(break|continue)\b/.test(trim)) {
-      ctx.issues.push({ message: 'break and continue are not supported.', line: line.num, column: line.indent + 1, severity: 'error' });
+      out.push({ k: /^break\b/.test(trim) ? 'break' : 'continue', line: line.num });
       i++;
       continue;
     }
@@ -651,6 +821,53 @@ function parseBraceStatements(lines: LineInfo[], ctx: BraceCtx): RawStmt[] {
     i++;
   }
   return out;
+}
+
+function parseForEachHeader(
+  header: string,
+  lang: LanguageId,
+  line: number,
+  issues: SourceIssue[]
+): { item: string; iterable: RawExpr } | null {
+  const text = header.replace(/\{\s*$/, '').trim();
+  let item = '';
+  let exprText = '';
+  if (lang === 'csharp') {
+    const m = text.match(/^foreach\s*\(\s*(?:[A-Za-z_][\w:<>[\]]*\s+)?([A-Za-z_]\w*)\s+in\s+(.+)\)$/);
+    if (!m) return null;
+    item = m[1];
+    exprText = m[2];
+  } else if (lang === 'java' || lang === 'cpp') {
+    const p = parenContent(text);
+    if (p === null) return null;
+    const m = p.match(/^(?:[A-Za-z_][\w:<>[\]]*\s+)?([A-Za-z_]\w*)\s*:\s*(.+)$/);
+    if (!m) return null;
+    item = m[1];
+    exprText = m[2];
+  } else if (lang === 'javascript' || lang === 'typescript') {
+    const p = parenContent(text);
+    if (p === null) return null;
+    const m = p.match(/^(?:const|let|var)\s+([A-Za-z_]\w*)\s+of\s+(.+)$/);
+    if (!m) return null;
+    item = m[1];
+    exprText = m[2];
+  } else if (lang === 'go') {
+    const m = text.match(/^for\s+_\s*,\s*([A-Za-z_]\w*)\s*:=\s*range\s+(.+)$/);
+    if (!m) return null;
+    item = m[1];
+    exprText = m[2];
+  } else if (lang === 'rust') {
+    const m = text.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+)$/);
+    if (!m) return null;
+    if (m[2].includes('..')) return null;
+    item = m[1];
+    exprText = m[2];
+  } else {
+    return null;
+  }
+  const iterable = parseExpr(exprText, lang, line, issues);
+  if (!iterable) return null;
+  return { item, iterable };
 }
 
 function parseForHeader(
@@ -784,7 +1001,7 @@ function parseDeclLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | 
       const init = parseExpr(untyped[2], lang, lineNum, ctx.issues);
       return { k: 'decl', line: lineNum, name: untyped[1], type: 'unknown', init: init ?? undefined };
     }
-    const m = stripped.match(/^var\s+([A-Za-z_]\w*)\s+([A-Za-z_][\w\[\]]*)\s*(?:=\s*(.+))?$/);
+    const m = stripped.match(/^var\s+([A-Za-z_]\w*)\s+(\[\]\w+|[A-Za-z_][\w\[\]]*)\s*(?:=\s*(.+))?$/);
     if (!m) return null;
     const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
     return { k: 'decl', line: lineNum, name: m[1], type: rawTypeFromText(m[2], lang), init: init ?? undefined };
@@ -807,6 +1024,12 @@ function parseDeclLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | 
 
 function parseAssignLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | null {
   const stripped = stripTrailingSemicolon(trim);
+  const indexed = stripped.match(/^([A-Za-z_]\w*)\s*\[\s*(.+?)\s*\]\s*=\s*(.+)$/);
+  if (indexed) {
+    const at = parseExpr(indexed[2], ctx.lang, lineNum, ctx.issues);
+    const value = parseExpr(indexed[3], ctx.lang, lineNum, ctx.issues);
+    return at && value ? { k: 'setIndex', line: lineNum, name: indexed[1], at, expr: value } : null;
+  }
   const m = stripped.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
   if (m) {
     const expr = parseExpr(m[2], ctx.lang, lineNum, ctx.issues);
@@ -1025,6 +1248,15 @@ function parsePyStatement(
   if (/^for\b/.test(trim) && /:\s*$/.test(trim)) {
     const m = trim.match(/^for\s+([A-Za-z_]\w*)\s+in\s+range\s*\((.*)\)\s*:\s*$/);
     if (!m) {
+      const each = trim.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+):\s*$/);
+      const iterable = each ? parseExpr(each[2], ctx.lang, line.num, ctx.issues) : null;
+      if (each && iterable) {
+        const body = parsePySuite(lines, index + 1, end, indent, ctx);
+        return {
+          stmt: { k: 'foreach', line: line.num, item: each[1], iterable, body: body.stmts },
+          next: body.next,
+        };
+      }
       ctx.issues.push({ message: 'Unsupported Python for-loop form.', line: line.num, column: indent + 1, severity: 'error' });
       return { stmt: null, next: index + 1 };
     }
@@ -1060,8 +1292,7 @@ function parsePyStatement(
   }
   if (trim === 'pass') return { stmt: null, next: index + 1 };
   if (/^(break|continue)\b/.test(trim)) {
-    ctx.issues.push({ message: 'break and continue are not supported.', line: line.num, column: indent + 1, severity: 'error' });
-    return { stmt: null, next: index + 1 };
+    return { stmt: { k: /^break\b/.test(trim) ? 'break' : 'continue', line: line.num }, next: index + 1 };
   }
   if (/^def\b/.test(trim)) {
     ctx.issues.push({ message: 'Nested function definitions are not supported.', line: line.num, column: indent + 1, severity: 'error' });
@@ -1071,6 +1302,12 @@ function parsePyStatement(
   if (decl) {
     const init = decl[3] ? parseExpr(decl[3], ctx.lang, line.num, ctx.issues) : undefined;
     return { stmt: { k: 'decl', line: line.num, name: decl[1], type: rawTypeFromText(decl[2], ctx.lang), init: init ?? undefined }, next: index + 1 };
+  }
+  const indexed = trim.match(/^([A-Za-z_]\w*)\s*\[\s*(.+?)\s*\]\s*=\s*(.+)$/);
+  if (indexed) {
+    const at = parseExpr(indexed[2], ctx.lang, line.num, ctx.issues);
+    const expr = parseExpr(indexed[3], ctx.lang, line.num, ctx.issues);
+    return { stmt: at && expr ? { k: 'setIndex', line: line.num, name: indexed[1], at, expr } : null, next: index + 1 };
   }
   const assign = trim.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
   if (assign) {
@@ -1138,9 +1375,12 @@ function parsePythonProgram(lines: LineInfo[]): { funcs: RawFunc[]; issues: Sour
 /*  Program                                                           */
 /* ------------------------------------------------------------------ */
 
-export function parseSource(code: string, lang: LanguageId): { funcs: RawFunc[]; issues: SourceIssue[] } {
-  const lines = prepareLines(code, lang);
-  if (lang === 'python') return parsePythonProgram(lines);
+export function parseSource(
+  code: string,
+  lang: LanguageId
+): { funcs: RawFunc[]; issues: SourceIssue[]; directives: string[] } {
+  const { lines, directives } = prepareLines(code, lang);
+  if (lang === 'python') return { ...parsePythonProgram(lines), directives };
   const funcs: RawFunc[] = [];
   const issues: SourceIssue[] = [];
   let i = 0;
@@ -1197,5 +1437,5 @@ export function parseSource(code: string, lang: LanguageId): { funcs: RawFunc[];
     issues.push({ message: 'Top-level statements are not supported. Put code inside a function.', line: line.num, column: line.indent + 1, severity: 'error' });
     i++;
   }
-  return { funcs, issues };
+  return { funcs, issues, directives };
 }

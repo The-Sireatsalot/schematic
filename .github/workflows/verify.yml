@@ -21,11 +21,51 @@ jobs:
           bun-version: latest
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Typecheck
-        run: bun run typecheck
-      - name: Round-trip and store verification
-        run: bun run verify
-      - name: Layout check
-        run: bun scripts/check-layout.ts
-      - name: Bundle
-        run: bun run build
+      - name: Verify everything
+        run: bun run verify:all
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Install the browser Playwright drives
+        run: bunx playwright install --with-deps chromium
+      - name: Run the UI tests
+        run: bunx playwright test
+
+
+  package:
+    name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Package Schematic
+        run: bun run package
+      - name: Check the packaged artifact
+        run: bun run package:check -- --artifacts
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Schematic-${{ runner.os }}-${{ github.sha }}
+          path: |
+            release/*.AppImage
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+          if-no-files-found: error

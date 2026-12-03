@@ -1,0 +1,13 @@
+Schematic — end-user license
+
+Copyright © 2026 Schematic. All rights reserved.
+
+Schematic is proprietary software. No permission is granted to copy, modify,
+merge, publish, distribute, sublicense or sell copies of the software or its
+documentation, except with the prior written permission of the copyright
+holder. The software is provided "as is", without warranty of any kind, express
+or implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose and noninfringement.
+
+This notice matches the package metadata (`private: true`, `UNLICENSED`).
+Changing it to an open-source license is a decision for the project owner.

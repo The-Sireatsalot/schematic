@@ -1,7 +1,7 @@
 {
   "name": "schematic",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Schematic - a two-way visual scripting IDE",
   "type": "module",
   "scripts": {
@@ -9,8 +9,23 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "verify": "bun scripts/verify.ts",
-    "desktop:build": "bash scripts/build-desktop.sh",
-    "preview": "vite preview --host 127.0.0.1"
+    "test": "bun test tests",
+    "conformance": "bun scripts/conformance.ts",
+    "perf": "bun scripts/perf.ts",
+    "corpus": "bun scripts/corpus.ts",
+    "e2e": "playwright test",
+    "e2e:local": "bash scripts/e2e-local.sh",
+    "docs": "bun scripts/gen-docs.ts",
+    "docs:check": "bun scripts/gen-docs.ts --check",
+    "verify:all": "bun run typecheck && bun test tests && bun run verify && bun run perf && bun run corpus && bun run docs:check && bun run samples:check && bun run package:check && bun run release:check && bun scripts/check-layout.ts && bun run build",
+    "desktop:build": "node scripts/package-desktop.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "samples": "bun scripts/gen-samples.ts",
+    "samples:check": "bun scripts/gen-samples.ts --check",
+    "package": "node scripts/package-desktop.mjs",
+    "package:check": "bun scripts/check-package.ts",
+    "release:gate": "bun scripts/release-gate.ts",
+    "release:check": "bun scripts/check-release.ts"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "^6.0.2",
@@ -31,10 +46,13 @@
     "zustand": "^5.0.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
-  }
+  },
+  "license": "UNLICENSED",
+  "author": "Schematic"
 }

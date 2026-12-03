@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, Code2, Copy, ExternalLink, TriangleAlert } from 'lucide-react';
 import type { CompileOutput } from '../types';
-import { LANGUAGES } from '../types';
+import { languageInfo } from '../languages';
 import { useActiveGraph, useActiveProject, useAppStore } from '../store';
 import { CodeEditor } from '../editor/CodeEditor';
 import { classNames } from '../util';
@@ -16,7 +16,7 @@ export function CodePanel({ compiled }: Props) {
   const focusNode = useAppStore((s) => s.focusNode);
   const setActiveGraph = useAppStore((s) => s.setActiveGraph);
   const toast = useAppStore((s) => s.toast);
-  const language = LANGUAGES[project.targetLanguage];
+  const language = languageInfo(project.targetLanguage);
   const errors = compiled.diagnostics.filter((d) => d.severity === 'error');
   const warnings = compiled.diagnostics.filter((d) => d.severity === 'warning');
 

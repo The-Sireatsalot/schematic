@@ -3,9 +3,12 @@ import { AlertCircle, CheckCircle2, Circle } from 'lucide-react';
 import { compileProject } from './compiler/compileGraph';
 import { useActiveGraph, useActiveProject, useAppStore } from './store';
 import { isEditingTarget } from './util';
-import { LANGUAGES, type CompileOutput } from './types';
+import { type CompileOutput } from './types';
+import { version as appVersion } from '../package.json';
+import { languageInfo } from './languages';
 import { TopBar } from './components/TopBar';
 import { GraphTabs } from './components/GraphTabs';
+import { DirectivesBar } from './components/DirectivesBar';
 import { SidePanel } from './components/SidePanel';
 import { GraphCanvas } from './components/GraphCanvas';
 import { CodePanel } from './components/CodePanel';
@@ -20,7 +23,7 @@ function StatusBar({ compiled }: { compiled: CompileOutput }) {
   const saveState = useAppStore((s) => s.saveState);
   const errors = compiled.diagnostics.filter((d) => d.severity === 'error').length;
   const warnings = compiled.diagnostics.filter((d) => d.severity === 'warning').length;
-  const language = LANGUAGES[project.targetLanguage];
+  const language = languageInfo(project.targetLanguage);
   return (
     <footer className="statusbar">
       <div className="status-left">
@@ -44,7 +47,7 @@ function StatusBar({ compiled }: { compiled: CompileOutput }) {
         {warnings > 0 && <span className="status-item warning">{warnings} warning{warnings === 1 ? '' : 's'}</span>}
         <span className="status-sep" />
         <span className="status-item muted">{saveState === 'saved' ? 'Saved locally' : saveState === 'saving' ? 'Saving…' : 'Not saved'}</span>
-        <span className="status-item version">v0.1.0</span>
+        <span className="status-item version">v{appVersion}</span>
       </div>
     </footer>
   );
@@ -55,7 +58,19 @@ export default function App() {
   const mode = useAppStore((s) => s.mode);
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
+  const copySelection = useAppStore((s) => s.copySelection);
+  const pasteClipboard = useAppStore((s) => s.pasteClipboard);
+  const toggleSnapToGrid = useAppStore((s) => s.toggleSnapToGrid);
+  const toggleMinimap = useAppStore((s) => s.toggleMinimap);
+  const requestNodeSearch = useAppStore((s) => s.requestNodeSearch);
+  const requestFind = useAppStore((s) => s.requestFind);
   const flushPersist = useAppStore((s) => s.flushPersist);
+  const saveProjectFile = useAppStore((s) => s.saveProjectFile);
+  const openProjectFile = useAppStore((s) => s.openProjectFile);
+  const canOpenFiles = useAppStore((s) => s.canOpenFiles);
+  const canSaveFiles = useAppStore((s) => s.canSaveFiles);
+  const recoveryNote = useAppStore((s) => s.recoveryNote);
+  const toast = useAppStore((s) => s.toast);
   const compiled = useMemo(() => compileProject(project, project.targetLanguage), [project]);
 
   useEffect(() => {
@@ -71,6 +86,10 @@ export default function App() {
   }, [project.name]);
 
   useEffect(() => {
+    if (recoveryNote) toast(recoveryNote, 'info');
+  }, [recoveryNote, toast]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inEditor = isEditingTarget(target) || Boolean(target?.closest('.cm-editor'));
@@ -84,11 +103,49 @@ export default function App() {
       } else if (mod && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         redo();
+      } else if (mod && e.key.toLowerCase() === 'c') {
+        if (copySelection()) e.preventDefault();
+      } else if (mod && e.key.toLowerCase() === 'v') {
+        if (pasteClipboard()) e.preventDefault();
+      } else if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        requestNodeSearch();
+      } else if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        requestFind();
+      } else if (mod && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        toggleMinimap();
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        toggleSnapToGrid();
+      } else if (mod && e.key.toLowerCase() === 's') {
+        if (!canSaveFiles) return;
+        e.preventDefault();
+        void saveProjectFile();
+      } else if (mod && e.key.toLowerCase() === 'o') {
+        if (!canOpenFiles) return;
+        e.preventDefault();
+        void openProjectFile();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, mode]);
+  }, [
+    undo,
+    redo,
+    mode,
+    canOpenFiles,
+    canSaveFiles,
+    openProjectFile,
+    saveProjectFile,
+    copySelection,
+    pasteClipboard,
+    toggleSnapToGrid,
+    toggleMinimap,
+    requestNodeSearch,
+    requestFind,
+  ]);
 
   return (
     <div className={`app-shell mode-${mode}`}>
@@ -96,6 +153,7 @@ export default function App() {
       {mode === 'graph' ? (
         <>
           <GraphTabs />
+          <DirectivesBar />
           <div className="workspace">
             <SidePanel />
             <GraphCanvas />

@@ -5,7 +5,6 @@ import { EditorView, keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import type { LanguageId } from '../types';
 import { languageExtension } from './language';
 
 const editorTheme = EditorView.theme(
@@ -69,7 +68,7 @@ const highlight = HighlightStyle.define([
 
 interface Props {
   value: string;
-  language: LanguageId;
+  language: string;
   readOnly?: boolean;
   onChange?: (value: string) => void;
   className?: string;

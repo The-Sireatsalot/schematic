@@ -1,0 +1,413 @@
+{
+  "id": "sample_functions",
+  "name": "Functions",
+  "schemaVersion": 1,
+  "targetLanguage": "python",
+  "directives": {
+    "python": []
+  },
+  "graphs": [
+    {
+      "id": "imp_g0",
+      "name": "Main",
+      "kind": "main",
+      "params": [],
+      "returnType": "void",
+      "variables": [],
+      "nodes": [
+        {
+          "id": "imp_g0_entry",
+          "type": "onStart",
+          "position": {
+            "x": 300,
+            "y": 746
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g0_n0",
+          "type": "print",
+          "position": {
+            "x": 620,
+            "y": 746
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g0_n1",
+          "type": "call",
+          "position": {
+            "x": 320,
+            "y": 332
+          },
+          "data": {
+            "params": {
+              "functionId": "imp_g2"
+            }
+          }
+        },
+        {
+          "id": "imp_g0_n2",
+          "type": "literal",
+          "position": {
+            "x": 40,
+            "y": 536
+          },
+          "data": {
+            "params": {
+              "valueType": "string",
+              "value": "Schematic"
+            }
+          }
+        },
+        {
+          "id": "imp_g0_n3",
+          "type": "print",
+          "position": {
+            "x": 940,
+            "y": 746
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g0_n4",
+          "type": "call",
+          "position": {
+            "x": 640,
+            "y": 596
+          },
+          "data": {
+            "params": {
+              "functionId": "imp_g1"
+            }
+          }
+        },
+        {
+          "id": "imp_g0_n5",
+          "type": "literal",
+          "position": {
+            "x": 360,
+            "y": 200
+          },
+          "data": {
+            "params": {
+              "valueType": "int",
+              "value": "2"
+            }
+          }
+        },
+        {
+          "id": "imp_g0_n6",
+          "type": "literal",
+          "position": {
+            "x": 360,
+            "y": 446
+          },
+          "data": {
+            "params": {
+              "valueType": "int",
+              "value": "3"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "imp_g0_e0",
+          "source": "imp_g0_n2",
+          "sourceHandle": "out",
+          "target": "imp_g0_n1",
+          "targetHandle": "p:imp_g2_p0",
+          "data": {
+            "kind": "data",
+            "type": "string"
+          }
+        },
+        {
+          "id": "imp_g0_e1",
+          "source": "imp_g0_n1",
+          "sourceHandle": "out",
+          "target": "imp_g0_n0",
+          "targetHandle": "value",
+          "data": {
+            "kind": "data",
+            "type": "string"
+          }
+        },
+        {
+          "id": "imp_g0_e2",
+          "source": "imp_g0_entry",
+          "sourceHandle": "out",
+          "target": "imp_g0_n0",
+          "targetHandle": "in",
+          "data": {
+            "kind": "exec"
+          }
+        },
+        {
+          "id": "imp_g0_e3",
+          "source": "imp_g0_n5",
+          "sourceHandle": "out",
+          "target": "imp_g0_n4",
+          "targetHandle": "p:imp_g1_p0",
+          "data": {
+            "kind": "data",
+            "type": "int"
+          }
+        },
+        {
+          "id": "imp_g0_e4",
+          "source": "imp_g0_n6",
+          "sourceHandle": "out",
+          "target": "imp_g0_n4",
+          "targetHandle": "p:imp_g1_p1",
+          "data": {
+            "kind": "data",
+            "type": "int"
+          }
+        },
+        {
+          "id": "imp_g0_e5",
+          "source": "imp_g0_n4",
+          "sourceHandle": "out",
+          "target": "imp_g0_n3",
+          "targetHandle": "value",
+          "data": {
+            "kind": "data",
+            "type": "int"
+          }
+        },
+        {
+          "id": "imp_g0_e6",
+          "source": "imp_g0_n0",
+          "sourceHandle": "out",
+          "target": "imp_g0_n3",
+          "targetHandle": "in",
+          "data": {
+            "kind": "exec"
+          }
+        }
+      ]
+    },
+    {
+      "id": "imp_g1",
+      "name": "add",
+      "kind": "function",
+      "params": [
+        {
+          "id": "imp_g1_p0",
+          "name": "a",
+          "type": "int"
+        },
+        {
+          "id": "imp_g1_p1",
+          "name": "b",
+          "type": "int"
+        }
+      ],
+      "returnType": "int",
+      "variables": [],
+      "nodes": [
+        {
+          "id": "imp_g1_entry",
+          "type": "functionEntry",
+          "position": {
+            "x": 40,
+            "y": 350
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g1_n0",
+          "type": "return",
+          "position": {
+            "x": 360,
+            "y": 350
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g1_n1",
+          "type": "binary",
+          "position": {
+            "x": 60,
+            "y": 200
+          },
+          "data": {
+            "params": {
+              "op": "+"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "imp_g1_e0",
+          "source": "imp_g1_entry",
+          "sourceHandle": "p:imp_g1_p0",
+          "target": "imp_g1_n1",
+          "targetHandle": "a",
+          "data": {
+            "kind": "data",
+            "type": "int"
+          }
+        },
+        {
+          "id": "imp_g1_e1",
+          "source": "imp_g1_entry",
+          "sourceHandle": "p:imp_g1_p1",
+          "target": "imp_g1_n1",
+          "targetHandle": "b",
+          "data": {
+            "kind": "data",
+            "type": "int"
+          }
+        },
+        {
+          "id": "imp_g1_e2",
+          "source": "imp_g1_n1",
+          "sourceHandle": "out",
+          "target": "imp_g1_n0",
+          "targetHandle": "value",
+          "data": {
+            "kind": "data",
+            "type": "int"
+          }
+        },
+        {
+          "id": "imp_g1_e3",
+          "source": "imp_g1_entry",
+          "sourceHandle": "out",
+          "target": "imp_g1_n0",
+          "targetHandle": "in",
+          "data": {
+            "kind": "exec"
+          }
+        }
+      ]
+    },
+    {
+      "id": "imp_g2",
+      "name": "label",
+      "kind": "function",
+      "params": [
+        {
+          "id": "imp_g2_p0",
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "returnType": "string",
+      "variables": [],
+      "nodes": [
+        {
+          "id": "imp_g2_entry",
+          "type": "functionEntry",
+          "position": {
+            "x": 300,
+            "y": 430
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g2_n0",
+          "type": "return",
+          "position": {
+            "x": 620,
+            "y": 430
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g2_n1",
+          "type": "binary",
+          "position": {
+            "x": 320,
+            "y": 280
+          },
+          "data": {
+            "params": {
+              "op": "+"
+            }
+          }
+        },
+        {
+          "id": "imp_g2_n2",
+          "type": "literal",
+          "position": {
+            "x": 40,
+            "y": 200
+          },
+          "data": {
+            "params": {
+              "valueType": "string",
+              "value": "Hello, "
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "imp_g2_e0",
+          "source": "imp_g2_n2",
+          "sourceHandle": "out",
+          "target": "imp_g2_n1",
+          "targetHandle": "a",
+          "data": {
+            "kind": "data",
+            "type": "string"
+          }
+        },
+        {
+          "id": "imp_g2_e1",
+          "source": "imp_g2_entry",
+          "sourceHandle": "p:imp_g2_p0",
+          "target": "imp_g2_n1",
+          "targetHandle": "b",
+          "data": {
+            "kind": "data",
+            "type": "string"
+          }
+        },
+        {
+          "id": "imp_g2_e2",
+          "source": "imp_g2_n1",
+          "sourceHandle": "out",
+          "target": "imp_g2_n0",
+          "targetHandle": "value",
+          "data": {
+            "kind": "data",
+            "type": "string"
+          }
+        },
+        {
+          "id": "imp_g2_e3",
+          "source": "imp_g2_entry",
+          "sourceHandle": "out",
+          "target": "imp_g2_n0",
+          "targetHandle": "in",
+          "data": {
+            "kind": "exec"
+          }
+        }
+      ]
+    }
+  ],
+  "activeGraphId": "imp_g0",
+  "createdAt": 1796256000000,
+  "updatedAt": 1796256000000
+}

@@ -1,0 +1,85 @@
+{
+  "id": "sample_hello",
+  "name": "Hello, Schematic",
+  "schemaVersion": 1,
+  "targetLanguage": "python",
+  "directives": {
+    "python": [
+      "import math"
+    ]
+  },
+  "graphs": [
+    {
+      "id": "imp_g0",
+      "name": "Main",
+      "kind": "main",
+      "params": [],
+      "returnType": "void",
+      "variables": [],
+      "nodes": [
+        {
+          "id": "imp_g0_entry",
+          "type": "onStart",
+          "position": {
+            "x": 40,
+            "y": 350
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g0_n0",
+          "type": "print",
+          "position": {
+            "x": 360,
+            "y": 350
+          },
+          "data": {
+            "params": {}
+          }
+        },
+        {
+          "id": "imp_g0_n1",
+          "type": "literal",
+          "position": {
+            "x": 60,
+            "y": 200
+          },
+          "data": {
+            "params": {
+              "valueType": "string",
+              "value": "Hello, Schematic!"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "imp_g0_e0",
+          "source": "imp_g0_n1",
+          "sourceHandle": "out",
+          "target": "imp_g0_n0",
+          "targetHandle": "value",
+          "data": {
+            "kind": "data",
+            "type": "string"
+          }
+        },
+        {
+          "id": "imp_g0_e1",
+          "source": "imp_g0_entry",
+          "sourceHandle": "out",
+          "target": "imp_g0_n0",
+          "targetHandle": "in",
+          "data": {
+            "kind": "exec"
+          }
+        }
+      ]
+    }
+  ],
+  "activeGraphId": "imp_g0",
+  "createdAt": 1796256000000,
+  "updatedAt": 1796256000000
+}

@@ -483,6 +483,102 @@ kbd {
   background: #252d36;
   color: #f0f2f4;
 }
+.menu-row .recent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-row .recent-path {
+  margin-left: auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: #6f7a86;
+}
+
+.find-panel {
+  position: fixed;
+  top: 92px;
+  left: 50%;
+  width: 380px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #2c333c;
+  border-radius: 8px;
+  background: #1b1f24;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  z-index: 60;
+}
+.find-results {
+  max-height: 300px;
+}
+.schematic-minimap {
+  background: #12151a;
+  border: 1px solid #262c34;
+  border-radius: 6px;
+}
+.zoom-button.active {
+  background: #2c343d;
+  color: #e8ebef;
+}
+
+.settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.settings-sections h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9aa6b2;
+}
+.settings-note {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: #7d8793;
+}
+.settings-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.settings-row:hover {
+  background: #23282f;
+}
+.settings-row input {
+  margin-top: 2px;
+  accent-color: #5b9dd9;
+}
+.settings-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+}
+.settings-row-text strong {
+  font-size: 12.5px;
+  color: #dbe1e8;
+}
+.settings-row-text small {
+  font-size: 11px;
+  color: #7d8793;
+}
+.settings-count {
+  font-size: 11px;
+  color: #6f7a86;
+}
 .menu-row.danger {
   color: #d98686;
 }
@@ -2269,4 +2365,91 @@ select.node-input {
   .right-panel { display: none; }
   .brand-tag, .graph-breadcrumb { display: none; }
   .source-file { min-width: 0; }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Header directives                                                  */
+/* ------------------------------------------------------------------ */
+
+.directives-bar {
+  flex: 0 0 auto;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--border-soft);
+}
+.directives-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.directives-toggle:hover {
+  background: var(--bg-2);
+  color: var(--text-dim);
+}
+.directives-lang {
+  color: var(--muted);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 0 5px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.directives-count {
+  margin-left: auto;
+  color: var(--faint);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.directives-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px 10px;
+  border-top: 1px solid var(--border-soft);
+}
+.directives-empty {
+  color: var(--faint);
+  font-size: 11px;
+}
+.directive-row,
+.directive-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.directive-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  background: var(--bg-0);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-family: 'Roboto Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+}
+.directive-input:focus {
+  outline: 1px solid var(--accent);
+  border-color: var(--accent);
+}
+.directive-add .directive-input {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.settings-select {
+  background: var(--bg-2, #14181d);
+  color: var(--text, #e5e8ec);
+  border: 1px solid var(--border, #2a3038);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
 }

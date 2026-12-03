@@ -8,18 +8,25 @@ import {
   FileJson,
   FilePlus2,
   FolderOpen,
+  Image as ImageIcon,
+  LayoutGrid,
   HelpCircle,
   Network,
   Pencil,
   Redo2,
   Save,
+  Settings,
   Trash2,
   Undo2,
   Workflow,
   X,
 } from 'lucide-react';
-import { LANGUAGES, type CompileOutput, type LanguageId, type Project } from '../types';
-import { downloadText, useActiveProject, useAppStore } from '../store';
+import { type CompileOutput, type Project } from '../types';
+import { availableLanguageInfos, languageInfo } from '../languages';
+import { downloadBlob, downloadText, useActiveGraph, useActiveProject, useAppStore } from '../store';
+import { renderDiagramSvg } from '../export/diagram';
+import { svgToPngBlob } from '../export/raster';
+import { serializeProject } from '../projectFile';
 import { classNames } from '../util';
 
 interface Props {
@@ -30,10 +37,22 @@ function slug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'schematic-project';
 }
 
+function fileNameOf(path: string | null): string | null {
+  if (!path) return null;
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
 function SaveIndicator() {
   const state = useAppStore((s) => s.saveState);
+  const filePath = useAppStore((s) => s.filePath);
+  const label = useAppStore((s) => s.fileStoreLabel);
+  const where = fileNameOf(filePath) ?? label;
   return (
-    <div className={`save-indicator ${state}`} title={state === 'saved' ? 'Saved locally' : state === 'saving' ? 'Saving locally…' : 'Not saved'}>
+    <div
+      className={`save-indicator ${state}`}
+      title={state === 'saved' ? `Saved · ${where}` : state === 'saving' ? `Saving · ${where}` : 'Not saved'}
+    >
       {state === 'saved' ? <Save size={12} /> : <span className="save-dot" />}
       <span>{state === 'saved' ? 'Saved' : state === 'saving' ? 'Saving…' : 'Unsaved'}</span>
     </div>
@@ -42,6 +61,7 @@ function SaveIndicator() {
 
 export function TopBar({ compiled }: Props) {
   const project = useActiveProject();
+  const graph = useActiveGraph();
   const projects = useAppStore((s) => s.projects);
   const mode = useAppStore((s) => s.mode);
   const past = useAppStore((s) => s.past.length);
@@ -53,12 +73,22 @@ export function TopBar({ compiled }: Props) {
   const openModal = useAppStore((s) => s.openModal);
   const openProject = useAppStore((s) => s.openProject);
   const requestDeleteProject = useAppStore((s) => s.requestDeleteProject);
-  const importProject = useAppStore((s) => s.importProject);
+  const relayoutProject = useAppStore((s) => s.relayoutProject);
+  const openProjectText = useAppStore((s) => s.openProjectText);
+  const openProjectFile = useAppStore((s) => s.openProjectFile);
+  const saveProjectFile = useAppStore((s) => s.saveProjectFile);
+  const openRecent = useAppStore((s) => s.openRecent);
+  const recentFiles = useAppStore((s) => s.recentFiles);
+  const canOpenFiles = useAppStore((s) => s.canOpenFiles);
+  const canSaveFiles = useAppStore((s) => s.canSaveFiles);
+  const disabledLanguages = useAppStore((s) => s.disabledLanguages);
+  const disabledAddons = useAppStore((s) => s.disabledAddons);
+  const filePath = useAppStore((s) => s.filePath);
   const toast = useAppStore((s) => s.toast);
   const [projectMenu, setProjectMenu] = useState(false);
   const [exportMenu, setExportMenu] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const lang = LANGUAGES[project.targetLanguage];
+  const lang = languageInfo(project.targetLanguage);
 
   const closeMenus = () => {
     setProjectMenu(false);
@@ -66,8 +96,25 @@ export function TopBar({ compiled }: Props) {
   };
 
   const exportProject = (p: Project) => {
-    downloadText(`${slug(p.name)}.schematic.json`, JSON.stringify(p, null, 2), 'application/json');
+    downloadText(`${slug(p.name)}.schematic.json`, serializeProject(p), 'application/json');
     toast('Project exported.', 'success');
+    closeMenus();
+  };
+
+  const exportDiagramSvg = () => {
+    downloadText(`${slug(project.name)}.svg`, renderDiagramSvg(graph, project), 'image/svg+xml');
+    toast('Diagram exported.', 'success');
+    closeMenus();
+  };
+
+  const exportDiagramPng = async () => {
+    try {
+      const png = await svgToPngBlob(renderDiagramSvg(graph, project), 2);
+      downloadBlob(`${slug(project.name)}.png`, png);
+      toast('Diagram exported as PNG.', 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not export a PNG.', 'error');
+    }
     closeMenus();
   };
 
@@ -81,12 +128,7 @@ export function TopBar({ compiled }: Props) {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as { project?: unknown; projects?: unknown[] } | Project;
-      const candidate =
-        (parsed as { project?: Project }).project ??
-        ((parsed as { projects?: Project[] }).projects?.[0]) ??
-        (parsed as Project);
-      importProject(candidate as Project);
+      openProjectText(text, file.name);
     } catch {
       toast('Could not read that project file.', 'error');
     } finally {
@@ -126,7 +168,7 @@ export function TopBar({ compiled }: Props) {
                   >
                     <span className="project-list-icon">{p.id === project.id ? <Check size={13} /> : <FolderOpen size={13} />}</span>
                     <span className="project-list-name">{p.name}</span>
-                    <span className="project-list-lang">{LANGUAGES[p.targetLanguage].label}</span>
+                    <span className="project-list-lang">{languageInfo(p.targetLanguage).label}</span>
                   </button>
                 ))}
               </div>
@@ -137,12 +179,40 @@ export function TopBar({ compiled }: Props) {
               <button className="menu-row" onClick={() => { openModal({ kind: 'project', projectId: project.id }); closeMenus(); }}>
                 <Pencil size={14} /> Rename project
               </button>
+              {canOpenFiles && (
+                <button className="menu-row" onClick={() => { closeMenus(); void openProjectFile(); }}>
+                  <FolderOpen size={14} /> Open file…
+                </button>
+              )}
               <button className="menu-row" onClick={() => { closeMenus(); fileRef.current?.click(); }}>
                 <FileJson size={14} /> Import project…
               </button>
+              {canSaveFiles && (
+                <button className="menu-row" onClick={() => { closeMenus(); void saveProjectFile(); }}>
+                  <Save size={14} /> Save to file{filePath ? ` (${fileNameOf(filePath)})` : '…'}
+                </button>
+              )}
               <button className="menu-row" onClick={() => exportProject(project)}>
                 <Download size={14} /> Export project
               </button>
+              {recentFiles.length > 0 && (
+                <>
+                  <div className="popover-sep" />
+                  <div className="popover-label">Recent files</div>
+                  {recentFiles.slice(0, 5).map((entry) => (
+                    <button
+                      key={entry.key}
+                      className="menu-row"
+                      title={entry.path ?? entry.name}
+                      onClick={() => { closeMenus(); void openRecent(entry); }}
+                    >
+                      <FolderOpen size={14} />
+                      <span className="recent-name">{entry.name}</span>
+                      <span className="recent-path">{fileNameOf(entry.path) ?? 'in app'}</span>
+                    </button>
+                  ))}
+                </>
+              )}
               <div className="popover-sep" />
               <button className="menu-row danger" onClick={() => { requestDeleteProject(project.id); closeMenus(); }}>
                 <Trash2 size={14} /> Delete project
@@ -165,8 +235,9 @@ export function TopBar({ compiled }: Props) {
 
       <label className="language-picker" title={`Target language: ${lang.label}`}>
         <span className="language-dot" style={{ background: lang.color }} />
-        <select value={project.targetLanguage} onChange={(e) => requestLanguage(e.target.value as LanguageId)} aria-label="Target language">
-          {Object.values(LANGUAGES).map((l) => (
+        <select value={project.targetLanguage} onChange={(e) => requestLanguage(e.target.value)} aria-label="Target language">
+          {availableLanguageInfos(disabledLanguages, disabledAddons, project.targetLanguage)
+            .map((l) => (
             <option key={l.id} value={l.id}>
               {l.label}
             </option>
@@ -180,6 +251,14 @@ export function TopBar({ compiled }: Props) {
         </button>
         <button className="icon-button" title={mode === 'source' ? 'Redo is available in Graph mode' : 'Redo (Ctrl+Shift+Z)'} disabled={!future || mode === 'source'} onClick={redo}>
           <Redo2 size={15} />
+        </button>
+        <button
+          className="icon-button"
+          title="Re-layout graph from the generated code"
+          disabled={mode === 'source'}
+          onClick={relayoutProject}
+        >
+          <LayoutGrid size={15} />
         </button>
       </div>
 
@@ -200,10 +279,25 @@ export function TopBar({ compiled }: Props) {
               <button className="menu-row" onClick={() => exportProject(project)}>
                 <FileJson size={14} /> Project (.schematic.json)
               </button>
+              <button className="menu-row" onClick={exportDiagramSvg} aria-label="Export diagram as SVG">
+                <ImageIcon size={14} /> Diagram (SVG)
+              </button>
+              <button className="menu-row" onClick={() => { void exportDiagramPng(); }} aria-label="Export diagram as PNG">
+                <ImageIcon size={14} /> Diagram (PNG)
+              </button>
+              {canSaveFiles && (
+                <button className="menu-row" onClick={() => { closeMenus(); void saveProjectFile(); }}>
+                  <Save size={14} /> Save to file…
+                </button>
+              )}
             </div>
           </>
         )}
       </div>
+
+      <button className="icon-button" title="Settings" aria-label="Settings" onClick={() => openModal({ kind: 'settings' })}>
+        <Settings size={16} />
+      </button>
 
       <button className="icon-button" title="Controls & shortcuts" onClick={() => openModal({ kind: 'help' })}>
         <HelpCircle size={16} />

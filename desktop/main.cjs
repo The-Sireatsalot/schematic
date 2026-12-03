@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, shell, protocol } = require('electron');
+const { app, BrowserWindow, Menu, shell, protocol, ipcMain, dialog } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { PROJECT_FILTERS, readProjectFile, writeProjectFile } = require('./projectFiles.cjs');
 
 const APP_SCHEME = 'app';
 const APP_HOST = 'schematic';
@@ -86,6 +87,52 @@ async function serveAppFile(request) {
 
 function registerAppProtocol() {
   protocol.handle(APP_SCHEME, serveAppFile);
+}
+
+/**
+ * Project files are the one place the renderer can touch disk, and only through
+ * these two handlers. Paths are validated in projectFiles.cjs; dialogs run in
+ * the main process so the renderer never needs Node access.
+ */
+function registerProjectIpc() {
+  ipcMain.handle('project:open', async (_event, requestedPath) => {
+    let filePath = typeof requestedPath === 'string' && requestedPath ? requestedPath : null;
+    if (!filePath) {
+      const result = await dialog.showOpenDialog({
+        title: 'Open Schematic project',
+        filters: PROJECT_FILTERS,
+        properties: ['openFile'],
+      });
+      if (result.canceled || !result.filePaths.length) return { canceled: true };
+      filePath = result.filePaths[0];
+    }
+    try {
+      const text = await readProjectFile(filePath);
+      return { canceled: false, path: path.resolve(filePath), text };
+    } catch (error) {
+      return { canceled: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle('project:save', async (_event, text, requestedPath) => {
+    if (typeof text !== 'string') return { canceled: false, error: 'No project data was given.' };
+    let filePath = typeof requestedPath === 'string' && requestedPath ? requestedPath : null;
+    if (!filePath) {
+      const result = await dialog.showSaveDialog({
+        title: 'Save Schematic project',
+        defaultPath: path.join(app.getPath('documents'), 'untitled.schematic.json'),
+        filters: PROJECT_FILTERS,
+      });
+      if (result.canceled || !result.filePath) return { canceled: true };
+      filePath = result.filePath;
+    }
+    try {
+      const saved = await writeProjectFile(filePath, text);
+      return { canceled: false, path: saved };
+    } catch (error) {
+      return { canceled: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
 }
 
 function createWindow() {
@@ -206,6 +253,7 @@ app.whenReady().then(() => {
   app.setAppUserModelId('com.schematic.ide');
   Menu.setApplicationMenu(null);
   registerAppProtocol();
+  registerProjectIpc();
   createWindow();
 
   app.on('activate', () => {

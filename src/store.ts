@@ -3,6 +3,7 @@ import type { Connection, EdgeChange, NodeChange } from '@xyflow/react';
 import type {
   DataType,
   GraphDoc,
+  GraphEdge,
   GraphNode,
   GraphVariable,
   LanguageId,
@@ -11,17 +12,31 @@ import type {
   PromptState,
   ViewMode,
 } from './types';
-import { LANGUAGE_IDS, LANGUAGES } from './types';
+import { LANGUAGE_IDS, PROJECT_SCHEMA_VERSION } from './types';
+import { allLanguageInfos, isImportableLanguage, isKnownLanguage, languageInfo } from './languages';
+import { applyTheme } from './addons/theme';
+import { addonForTheme, addonTheme, addonThemes, installedAddons } from './addons/state';
+import './addons/installed';
 import { deepClone, RESERVED_WORDS, uid, validIdentifier } from './util';
-import { connectionAllowed, getNodePins, NODE_DEFS } from './nodes';
+import { connectionAllowed, getNodePins, isNodeTypeEnabled, NODE_DEFS, NODE_PACKS } from './nodes';
 import { canConnect } from './compiler/ir';
 import { deleteGraphNodes, reconcileNodeEdges } from './graphEdges';
 import { compileProject } from './compiler/compileGraph';
 import { importSource } from './compiler/importProgram';
 import type { SourceIssue } from './compiler/exprParser';
 import { blankProject, buildSeedProject } from './seed';
-
-const DB_KEY = 'schematic.db.v1';
+import { serializeProject } from './projectFile';
+import {
+  addRecent,
+  createLocalDb,
+  detectProjectFileStore,
+  recentKey,
+  sanitizeRecents,
+  type PersistedState,
+  type ProjectFileStore,
+  type RecentEntry,
+  type StoreKind,
+} from './persistence';
 
 export type SaveState = 'saved' | 'saving' | 'unsaved';
 export type ToastTone = 'info' | 'success' | 'error';
@@ -36,6 +51,7 @@ export type ModalState =
   | { kind: 'variable'; variableId?: string }
   | { kind: 'function'; graphId?: string }
   | { kind: 'project'; projectId?: string }
+  | { kind: 'settings' }
   | { kind: 'help' };
 
 export interface NewFunctionInput {
@@ -50,13 +66,21 @@ export interface AddNodeOptions {
   source?: { nodeId: string; handle: string };
 }
 
-interface StoredDb {
-  projects: Project[];
-  activeProjectId: string;
-  /** Unapplied Source text, saved so a reload cannot silently lose it. */
-  sourceDraft?: string;
-  sourceProjectId?: string;
+type StoredDb = PersistedState;
+
+interface ClipboardPayload {
+  graphId: string;
+  projectId: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
 }
+
+/** Copied nodes live for the session only; they are not part of the project file. */
+let clipboard: ClipboardPayload | null = null;
+
+/** The medium for explicit open/save; the working database is separate. */
+const fileStore: ProjectFileStore = detectProjectFileStore();
+const localDb = createLocalDb(typeof localStorage !== 'undefined' ? localStorage : undefined);
 
 interface AppStore {
   projects: Project[];
@@ -74,6 +98,32 @@ interface AppStore {
   focusedNodeId: string | null;
   focusNonce: number;
   fitNonce: number;
+  /** Files the user opened or saved, newest first. */
+  recentFiles: RecentEntry[];
+  fileStoreKind: StoreKind;
+  fileStoreLabel: string;
+  canOpenFiles: boolean;
+  canSaveFiles: boolean;
+  /** The file the active project was last opened from or saved to. */
+  filePath: string | null;
+  /** Set when the previous session died mid-write and the journal was used. */
+  recoveryNote: string | null;
+  /** Nodes currently on the internal clipboard. */
+  clipboardCount: number;
+  snapToGrid: boolean;
+  showMinimap: boolean;
+  /** Feature packs hidden from the palette and blocked from being added. */
+  disabledPacks: string[];
+  /** Targets hidden from the language picker; existing projects still compile. */
+  disabledLanguages: string[];
+  /** Addons whose contributions (languages, themes) are switched off. */
+  disabledAddons: string[];
+  /** Selected addon theme, or null for the built-in palette. */
+  themeId: string | null;
+  /** Bumped to ask the canvas to open its node search at the viewport centre. */
+  searchNonce: number;
+  /** Bumped to ask the canvas to open the find-node panel. */
+  findNonce: number;
 
   flushPersist: () => void;
 
@@ -93,8 +143,16 @@ interface AppStore {
   requestDeleteProject: (id: string) => void;
   deleteProject: (id: string) => void;
   importProject: (project: Project) => void;
+  /** Import a project document, remembering where it came from. */
+  openProjectText: (text: string, path: string | null) => boolean;
+  openProjectFile: (path?: string | null) => Promise<void>;
+  saveProjectFile: (path?: string | null) => Promise<void>;
+  openRecent: (entry: RecentEntry) => Promise<void>;
 
   setActiveGraph: (id: string) => void;
+  setDirectives: (lines: string[]) => void;
+  /** Re-arrange the active project's nodes from its generated source. */
+  relayoutProject: () => void;
   addVariable: (name: string, type: DataType) => boolean;
   updateVariable: (id: string, patch: { name?: string; type?: DataType }) => boolean;
   requestDeleteVariable: (id: string) => void;
@@ -108,6 +166,18 @@ interface AppStore {
   updateNodeParams: (nodeId: string, patch: Record<string, unknown>, history?: boolean) => void;
   deleteNodes: (ids: string[]) => void;
   duplicateNode: (id: string) => void;
+  /** Copy the selected, non-entry nodes and the wires between them. */
+  copySelection: () => number;
+  /** Paste the copied nodes into the same graph, one undo step. */
+  pasteClipboard: () => number;
+  toggleSnapToGrid: () => void;
+  toggleMinimap: () => void;
+  toggleNodePack: (packId: string) => void;
+  toggleLanguage: (language: string) => void;
+  toggleAddon: (addonId: string) => void;
+  setTheme: (themeId: string | null) => void;
+  requestNodeSearch: () => void;
+  requestFind: () => void;
   breakPinLinks: (nodeId: string, handle: string) => void;
   breakAllLinks: (nodeId: string) => void;
   connect: (connection: Connection) => boolean;
@@ -119,16 +189,16 @@ interface AppStore {
   enterSourceMode: () => void;
   setSourceDraft: (text: string) => void;
   revertSource: () => void;
-  applySource: (nextLanguage?: LanguageId) => boolean;
-  requestLanguage: (language: LanguageId) => void;
-  setLanguage: (language: LanguageId) => void;
+  applySource: (nextLanguage?: string) => boolean;
+  requestLanguage: (language: string) => void;
+  setLanguage: (language: string) => void;
 }
 
 /* ------------------------------------------------------------------ */
 /*  Persistence                                                       */
 /* ------------------------------------------------------------------ */
 
-const DATA_TYPES = new Set(['int', 'float', 'bool', 'string']);
+const DATA_TYPES = new Set(['int', 'float', 'bool', 'string', 'list']);
 const VALUE_TYPES = new Set([...DATA_TYPES, 'void']);
 const NODE_TYPE_SET = new Set(Object.keys(NODE_DEFS));
 
@@ -144,11 +214,29 @@ function isProject(value: unknown): value is Project {
     typeof p.id !== 'string' ||
     typeof p.name !== 'string' ||
     typeof p.targetLanguage !== 'string' ||
-    !LANGUAGE_IDS.includes(p.targetLanguage as LanguageId) ||
+    !isKnownLanguage(p.targetLanguage) ||
+    (p.schemaVersion !== undefined && p.schemaVersion !== PROJECT_SCHEMA_VERSION) ||
     !Array.isArray(p.graphs) ||
     p.graphs.length === 0
   ) {
     return false;
+  }
+  // Header directives are user code: single-line, bounded, no control chars.
+  if (p.directives !== undefined) {
+    if (!isRecord(p.directives)) return false;
+    for (const [key, value] of Object.entries(p.directives)) {
+      if (!isKnownLanguage(key)) return false;
+      if (!Array.isArray(value)) return false;
+      const ok = value.every(
+        (line) =>
+          typeof line === 'string' &&
+          line.length <= 400 &&
+          !line.includes('\n') &&
+          !line.includes('\r') &&
+          !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(line)
+      );
+      if (!ok) return false;
+    }
   }
   let mains = 0;
   const graphIds = new Set<string>();
@@ -247,40 +335,61 @@ function normalizeProject(project: Project): Project {
   const activeGraphId = graphs.some((g) => g.id === project.activeGraphId)
     ? project.activeGraphId
     : graphs.find((g) => g.kind === 'main')!.id;
-  return { ...project, graphs, activeGraphId, updatedAt: project.updatedAt || Date.now() };
+  return {
+    ...project,
+    schemaVersion: PROJECT_SCHEMA_VERSION,
+    graphs,
+    activeGraphId,
+    updatedAt: project.updatedAt || Date.now(),
+  };
 }
 
-function loadInitial(): StoredDb {
+/** Parse a whole database payload; null when it is corrupt or holds no projects. */
+function parseStoredDb(raw: string | null): StoredDb | null {
+  if (!raw) return null;
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DB_KEY) : null;
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<StoredDb>;
-      const projects = Array.isArray(parsed.projects) ? parsed.projects.filter(isProject).map(normalizeProject) : [];
-      if (projects.length) {
-        const activeProjectId = projects.some((p) => p.id === parsed.activeProjectId)
-          ? parsed.activeProjectId!
-          : projects[0].id;
-        const sourceDraft =
-          typeof parsed.sourceDraft === 'string' && parsed.sourceProjectId === activeProjectId
-            ? parsed.sourceDraft
-            : undefined;
-        return {
-          projects,
-          activeProjectId,
-          ...(sourceDraft !== undefined ? { sourceDraft, sourceProjectId: activeProjectId } : {}),
-        };
-      }
-    }
+    const parsed = JSON.parse(raw) as Partial<StoredDb>;
+    const projects = Array.isArray(parsed.projects) ? parsed.projects.filter(isProject).map(normalizeProject) : [];
+    if (!projects.length) return null;
+    const activeProjectId = projects.some((p) => p.id === parsed.activeProjectId)
+      ? parsed.activeProjectId!
+      : projects[0].id;
+    const sourceDraft =
+      typeof parsed.sourceDraft === 'string' && parsed.sourceProjectId === activeProjectId
+        ? parsed.sourceDraft
+        : undefined;
+    return {
+      projects,
+      activeProjectId,
+      ...(sourceDraft !== undefined ? { sourceDraft, sourceProjectId: activeProjectId } : {}),
+      recents: sanitizeRecents(parsed.recents),
+      filePath: typeof parsed.filePath === 'string' ? parsed.filePath : null,
+      preferences: sanitizePreferences(parsed.preferences),
+    };
   } catch {
-    // A corrupt local database should not prevent the app from opening.
+    return null;
   }
+}
+
+/**
+ * Load the working database. A write that never finished leaves a journal
+ * behind; using it is what makes a crash mid-save recoverable.
+ */
+function loadInitial(): { db: StoredDb; recovered: boolean } {
+  const committed = parseStoredDb(localDb.read());
+  if (committed) return { db: committed, recovered: false };
+  const journalled = parseStoredDb(localDb.readJournal());
+  if (journalled) return { db: journalled, recovered: true };
   const seed = buildSeedProject();
-  try {
-    localStorage.setItem(DB_KEY, JSON.stringify({ projects: [seed], activeProjectId: seed.id }));
-  } catch {
-    // Storage can be unavailable; the app still works for this session.
-  }
-  return { projects: [seed], activeProjectId: seed.id };
+  const fresh: StoredDb = {
+    projects: [seed],
+    activeProjectId: seed.id,
+    recents: [],
+    filePath: null,
+    preferences: { snapToGrid: false, showMinimap: true, disabledPacks: [], disabledLanguages: [] },
+  };
+  localDb.write(JSON.stringify(fresh));
+  return { db: fresh, recovered: false };
 }
 
 function activeProjectOf(state: { projects: Project[]; activeProjectId: string }): Project {
@@ -295,6 +404,43 @@ function generatedCode(project: Project): string {
   return compileProject(project, project.targetLanguage).code;
 }
 
+function sanitizePreferences(value: unknown): NonNullable<PersistedState['preferences']> {
+  const prefs = isRecord(value) ? value : {};
+  const packIds = new Set(NODE_PACKS.map((pack) => pack.id));
+  const disabledPacks = Array.isArray(prefs.disabledPacks)
+    ? [
+        ...new Set(
+          prefs.disabledPacks.filter((id): id is string => typeof id === 'string' && packIds.has(id))
+        ),
+      ]
+    : [];
+  const disabledLanguages = Array.isArray(prefs.disabledLanguages)
+    ? [
+        ...new Set(
+          prefs.disabledLanguages.filter((id): id is string => isKnownLanguage(id))
+        ),
+      ]
+    : [];
+  const addonIds = new Set(installedAddons().map((addon) => addon.manifest.id));
+  const themeIds = new Set(addonThemes().map((theme) => theme.id));
+  const disabledAddons = Array.isArray(prefs.disabledAddons)
+    ? [...new Set(prefs.disabledAddons.filter((id): id is string => typeof id === 'string' && addonIds.has(id)))]
+    : [];
+  const themeId = typeof prefs.themeId === 'string' && themeIds.has(prefs.themeId) ? prefs.themeId : null;
+  return {
+    snapToGrid: prefs.snapToGrid === true,
+    showMinimap: prefs.showMinimap !== false,
+    disabledPacks,
+    disabledLanguages,
+    disabledAddons,
+    themeId,
+  };
+}
+
+function recentPathFor(recents: RecentEntry[], projectId: string): string | null {
+  return recents.find((entry) => entry.projectId === projectId && entry.path)?.path ?? null;
+}
+
 function dbFor(state: AppStore): StoredDb {
   const active = activeProjectOf(state);
   return {
@@ -303,6 +449,16 @@ function dbFor(state: AppStore): StoredDb {
     ...(state.mode === 'source' && state.sourceDraft !== state.sourceBase
       ? { sourceDraft: state.sourceDraft, sourceProjectId: active.id }
       : {}),
+    recents: state.recentFiles,
+    filePath: state.filePath,
+    preferences: {
+      snapToGrid: state.snapToGrid,
+      showMinimap: state.showMinimap,
+      disabledPacks: state.disabledPacks,
+      disabledLanguages: state.disabledLanguages,
+      disabledAddons: state.disabledAddons,
+      themeId: state.themeId,
+    },
   };
 }
 
@@ -318,20 +474,30 @@ function schedulePersist() {
 
 function writePersist() {
   try {
-    localStorage.setItem(DB_KEY, JSON.stringify(dbFor(useAppStore.getState())));
+    localDb.write(JSON.stringify(dbFor(useAppStore.getState())));
     useAppStore.setState({ saveState: 'saved' });
   } catch {
     useAppStore.setState({ saveState: 'unsaved' });
   }
 }
 
-const initial = loadInitial();
+const loaded = loadInitial();
+const initial = loaded.db;
 const initialDraft = initial.sourceDraft;
 const restoredBase = initialDraft !== undefined ? generatedCode(activeProjectOf(initial)) : '';
 const hasRestoredDraft = initialDraft !== undefined && initialDraft !== restoredBase;
 const restoredDraft = hasRestoredDraft ? initialDraft! : '';
 
-export const useAppStore = create<AppStore>((set, get) => {
+function activeThemeOf(themeId: string | null, disabledAddons: string[]) {
+  if (!themeId) return null;
+  const theme = addonTheme(themeId);
+  if (!theme) return null;
+  const owner = addonForTheme(themeId);
+  if (owner && disabledAddons.includes(owner.manifest.id)) return null;
+  return theme;
+}
+
+const useAppStore = create<AppStore>((set, get) => {
   const editActive = (mutator: (draft: Project) => boolean | void, history = true): boolean => {
     const state = get();
     const current = activeProjectOf(state);
@@ -487,6 +653,22 @@ export const useAppStore = create<AppStore>((set, get) => {
     focusedNodeId: null,
     focusNonce: 0,
     fitNonce: 0,
+    recentFiles: initial.recents ?? [],
+    fileStoreKind: fileStore.kind,
+    fileStoreLabel: fileStore.label,
+    canOpenFiles: fileStore.canOpenFiles,
+    canSaveFiles: fileStore.canSaveFiles,
+    filePath: initial.filePath ?? null,
+    recoveryNote: loaded.recovered ? 'Recovered unsaved changes from your last session.' : null,
+    clipboardCount: clipboard?.nodes.length ?? 0,
+    snapToGrid: initial.preferences?.snapToGrid ?? false,
+    showMinimap: initial.preferences?.showMinimap ?? true,
+    disabledPacks: initial.preferences?.disabledPacks ?? [],
+    disabledLanguages: initial.preferences?.disabledLanguages ?? [],
+    disabledAddons: initial.preferences?.disabledAddons ?? [],
+    themeId: initial.preferences?.themeId ?? null,
+    searchNonce: 0,
+    findNonce: 0,
 
     flushPersist: () => {
       if (saveTimer) {
@@ -659,6 +841,111 @@ export const useAppStore = create<AppStore>((set, get) => {
       get().toast('Project imported.', 'success');
     },
 
+    openProjectText: (text, path) => {
+      let candidate: unknown;
+      try {
+        const parsed = JSON.parse(text) as { project?: unknown; projects?: unknown[] };
+        candidate = parsed.project ?? parsed.projects?.[0] ?? parsed;
+      } catch {
+        get().toast('That file is not valid JSON.', 'error');
+        return false;
+      }
+      if (!isProject(candidate)) {
+        get().toast('That file is not a Schematic project.', 'error');
+        return false;
+      }
+      if (guardSourceChanges('opening a project file', () => get().openProjectText(text, path))) return false;
+      const opened = normalizeProject({ ...deepClone(candidate), updatedAt: Date.now() });
+      const entry: RecentEntry = {
+        key: recentKey(fileStore.kind, path, opened.id),
+        projectId: opened.id,
+        name: opened.name,
+        path,
+        openedAt: Date.now(),
+        kind: fileStore.kind,
+      };
+      set((state) => ({
+        // Reopening a saved file updates that project instead of piling up copies.
+        projects: state.projects.some((p) => p.id === opened.id)
+          ? state.projects.map((p) => (p.id === opened.id ? opened : p))
+          : [...state.projects, opened],
+        activeProjectId: opened.id,
+        past: [],
+        future: [],
+        mode: 'graph',
+        modal: null,
+        sourceDraft: '',
+        sourceBase: '',
+        sourceIssues: [],
+        focusedNodeId: null,
+        fitNonce: state.fitNonce + 1,
+        filePath: path,
+        recentFiles: addRecent(state.recentFiles, entry),
+      }));
+      schedulePersist();
+      get().toast(`Opened ${opened.name}.`, 'success');
+      return true;
+    },
+
+    openProjectFile: async (path = null) => {
+      if (!fileStore.canOpenFiles) {
+        get().toast('This build cannot open files. Use Import project instead.', 'error');
+        return;
+      }
+      try {
+        const opened = await fileStore.open(path ?? get().filePath);
+        if (!opened) return;
+        get().openProjectText(opened.text, opened.path);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        get().toast(`Could not open that file: ${message}`, 'error');
+      }
+    },
+
+    saveProjectFile: async (path = null) => {
+      if (!fileStore.canSaveFiles) {
+        get().toast('This build cannot save files. Use Export project instead.', 'error');
+        return;
+      }
+      const state = get();
+      const active = activeProjectOf(state);
+      const target = path ?? recentPathFor(state.recentFiles, active.id);
+      try {
+        const saved = await fileStore.save({
+          text: serializeProject(active),
+          path: target,
+          suggestedName: `${active.name}.schematic.json`,
+        });
+        if (!saved) return;
+        const entry: RecentEntry = {
+          key: recentKey(fileStore.kind, saved.path, active.id),
+          projectId: active.id,
+          name: active.name,
+          path: saved.path,
+          openedAt: Date.now(),
+          kind: fileStore.kind,
+        };
+        set((current) => ({
+          filePath: saved.path,
+          recentFiles: addRecent(current.recentFiles, entry),
+        }));
+        schedulePersist();
+        get().toast('Project saved.', 'success');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        get().toast(`Could not save that file: ${message}`, 'error');
+      }
+    },
+
+    openRecent: async (entry) => {
+      // Only the current file store can reopen a path; everything else switches projects.
+      if (!entry.path || entry.kind !== fileStore.kind) {
+        get().openProject(entry.projectId);
+        return;
+      }
+      await get().openProjectFile(entry.path);
+    },
+
     setActiveGraph: (id) => {
       const state = get();
       const project = activeProjectOf(state);
@@ -668,6 +955,35 @@ export const useAppStore = create<AppStore>((set, get) => {
       draft.updatedAt = Date.now();
       set({ projects: withProject(state, draft), focusedNodeId: null, fitNonce: state.fitNonce + 1 });
       schedulePersist();
+    },
+
+    setDirectives: (lines) => {
+      const clean = lines.map((line) => line.replace(/\s+$/, '')).filter((line) => line.trim());
+      editActive((draft) => {
+        draft.directives = { ...(draft.directives ?? {}), [draft.targetLanguage]: clean };
+      });
+    },
+
+    relayoutProject: () => {
+      const state = get();
+      const project = activeProjectOf(state);
+      if (!isImportableLanguage(project.targetLanguage)) {
+        get().toast('This target is emit-only, so it cannot be re-imported for a layout.', 'error');
+        return;
+      }
+      const parsed = importSource(generatedCode(project), project.targetLanguage as LanguageId);
+      if (!parsed.graphs) {
+        get().toast('Could not re-layout: this project does not round-trip cleanly.', 'error');
+        return;
+      }
+      const graphs = parsed.graphs;
+      editActive((draft) => {
+        draft.graphs = graphs;
+        const main = graphs.find((g) => g.kind === 'main') ?? graphs[0];
+        draft.activeGraphId = main.id;
+      });
+      set({ focusedNodeId: null, fitNonce: state.fitNonce + 1 });
+      get().toast('Graph re-laid out.', 'info');
     },
 
     addVariable: (name, type) => {
@@ -860,6 +1176,10 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     addNode: (type, position, options = {}) => {
+      if (!isNodeTypeEnabled(type, get().disabledPacks)) {
+        get().toast('That node pack is disabled in Settings.', 'error');
+        return null;
+      }
       const state = get();
       const project = activeProjectOf(state);
       const graph = project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs[0];
@@ -894,6 +1214,19 @@ export const useAppStore = create<AppStore>((set, get) => {
         }
         baseParams.functionId = requested;
       }
+      const listVariables = graph.variables.filter((v) => v.type === 'list');
+      if ((type === 'listPush' || type === 'listSet') && !listVariables.length) {
+        get().toast('Add a list variable before adding list nodes.', 'error');
+        return null;
+      }
+      if (type === 'listPush' || type === 'listSet') {
+        const requested = options.variableId ?? listVariables[0]?.id;
+        if (!requested || !listVariables.some((v) => v.id === requested)) {
+          get().toast('Choose a list variable first.', 'error');
+          return null;
+        }
+        baseParams.variableId = requested;
+      }
       if (type === 'forLoop') {
         const used = new Set(graph.variables.map((v) => v.name));
         for (const n of graph.nodes) {
@@ -904,6 +1237,20 @@ export const useAppStore = create<AppStore>((set, get) => {
         while (used.has(index)) index = `i${n++}`;
         baseParams.indexName = index;
         baseParams.step = Number(baseParams.step) > 0 ? Number(baseParams.step) : 1;
+      }
+      if (type === 'forEach') {
+        const used = new Set([
+          ...graph.variables.map((v) => v.name),
+          ...graph.params.map((p) => p.name),
+        ]);
+        for (const n of graph.nodes) {
+          if (n.type === 'forLoop' && typeof n.data.params.indexName === 'string') used.add(n.data.params.indexName);
+          if (n.type === 'forEach' && typeof n.data.params.itemName === 'string') used.add(n.data.params.itemName);
+        }
+        let item = 'item';
+        let n = 2;
+        while (used.has(item)) item = `item${n++}`;
+        baseParams.itemName = item;
       }
       const node: GraphNode = {
         id: uid('n'),
@@ -1005,6 +1352,161 @@ export const useAppStore = create<AppStore>((set, get) => {
       });
       get().toast('Node duplicated.', 'success');
     },
+
+    copySelection: () => {
+      const state = get();
+      const project = activeProjectOf(state);
+      const graph = project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs[0];
+      const selected = graph.nodes.filter(
+        (n) => n.selected && n.type !== 'onStart' && n.type !== 'functionEntry'
+      );
+      if (!selected.length) {
+        get().toast('Select one or more nodes to copy.', 'info');
+        return 0;
+      }
+      const ids = new Set(selected.map((n) => n.id));
+      clipboard = {
+        graphId: graph.id,
+        projectId: project.id,
+        nodes: deepClone(selected),
+        edges: deepClone(graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target))),
+      };
+      set({ clipboardCount: clipboard.nodes.length });
+      get().toast(
+        `Copied ${clipboard.nodes.length} node${clipboard.nodes.length === 1 ? '' : 's'}.`,
+        'info'
+      );
+      return clipboard.nodes.length;
+    },
+
+    pasteClipboard: () => {
+      if (!clipboard || !clipboard.nodes.length) {
+        get().toast('Nothing to paste.', 'info');
+        return 0;
+      }
+      const state = get();
+      const project = activeProjectOf(state);
+      const graph = project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs[0];
+      if (project.id !== clipboard.projectId || graph.id !== clipboard.graphId) {
+        get().toast('Copied nodes can be pasted into the graph they came from.', 'error');
+        return 0;
+      }
+      const idMap = new Map<string, string>();
+      const nodes: GraphNode[] = clipboard.nodes.map((node) => {
+        const id = uid('n');
+        idMap.set(node.id, id);
+        return {
+          ...deepClone(node),
+          id,
+          position: { x: node.position.x + 32, y: node.position.y + 32 },
+          selected: true,
+        };
+      });
+      const edges = clipboard.edges.reduce<GraphEdge[]>((acc, edge) => {
+        const source = idMap.get(edge.source);
+        const target = idMap.get(edge.target);
+        if (source && target) {
+          acc.push({ ...deepClone(edge), id: uid('e'), source, target, selected: false });
+        }
+        return acc;
+      }, []);
+      editActive((draft) => {
+        const g = draft.graphs.find((x) => x.id === graph.id);
+        if (!g) return false;
+        for (const n of g.nodes) n.selected = false;
+        g.nodes.push(...nodes);
+        g.edges.push(...edges);
+      });
+      get().toast(`Pasted ${nodes.length} node${nodes.length === 1 ? '' : 's'}.`, 'success');
+      return nodes.length;
+    },
+
+    toggleSnapToGrid: () => {
+      const next = !get().snapToGrid;
+      set({ snapToGrid: next });
+      schedulePersist();
+      get().toast(next ? 'Snap to grid on.' : 'Snap to grid off.', 'info');
+    },
+
+    toggleMinimap: () => {
+      const next = !get().showMinimap;
+      set({ showMinimap: next });
+      schedulePersist();
+      get().toast(next ? 'Minimap shown.' : 'Minimap hidden.', 'info');
+    },
+
+    toggleNodePack: (packId) => {
+      const pack = NODE_PACKS.find((entry) => entry.id === packId);
+      if (!pack) return;
+      const disabled = get().disabledPacks;
+      const next = disabled.includes(packId)
+        ? disabled.filter((id) => id !== packId)
+        : [...disabled, packId];
+      set({ disabledPacks: next });
+      schedulePersist();
+      get().toast(`${pack.label} ${next.includes(packId) ? 'disabled' : 'enabled'}.`, 'info');
+    },
+
+    toggleLanguage: (language) => {
+      const state = get();
+      const active = activeProjectOf(state);
+      const disabled = state.disabledLanguages;
+      const label = languageInfo(language).label;
+      if (disabled.includes(language)) {
+        set({ disabledLanguages: disabled.filter((id) => id !== language) });
+        schedulePersist();
+        get().toast(`${label} enabled.`, 'info');
+        return;
+      }
+      if (active.targetLanguage === language) {
+        get().toast('Switch the project to another target before hiding this one.', 'error');
+        return;
+      }
+      if (allLanguageInfos().every((info) => info.id === language || disabled.includes(info.id))) {
+        get().toast('At least one target must stay enabled.', 'error');
+        return;
+      }
+      set({ disabledLanguages: [...disabled, language] });
+      schedulePersist();
+      get().toast(`${label} hidden from the picker.`, 'info');
+    },
+
+    toggleAddon: (addonId) => {
+      const state = get();
+      const addon = installedAddons().find((entry) => entry.manifest.id === addonId);
+      if (!addon) return;
+      const disabling = !state.disabledAddons.includes(addonId);
+      if (disabling) {
+        const active = activeProjectOf(state);
+        if (addon.languages.some((language) => language.id === active.targetLanguage)) {
+          get().toast('Switch the project to another target before disabling this addon.', 'error');
+          return;
+        }
+      }
+      const next = disabling
+        ? [...state.disabledAddons, addonId]
+        : state.disabledAddons.filter((id) => id !== addonId);
+      const themeId =
+        disabling && state.themeId && addonForTheme(state.themeId)?.manifest.id === addonId
+          ? null
+          : state.themeId;
+      set({ disabledAddons: next, themeId });
+      applyTheme(activeThemeOf(themeId, next));
+      schedulePersist();
+      get().toast(`${addon.manifest.name} ${disabling ? 'disabled' : 'enabled'}.`, 'info');
+    },
+
+    setTheme: (themeId) => {
+      if (themeId && !addonTheme(themeId)) return;
+      set({ themeId });
+      applyTheme(activeThemeOf(themeId, get().disabledAddons));
+      schedulePersist();
+      get().toast(themeId ? `${addonTheme(themeId)!.label} theme applied.` : 'Default theme restored.', 'info');
+    },
+
+    requestNodeSearch: () => set((state) => ({ searchNonce: state.searchNonce + 1 })),
+
+    requestFind: () => set((state) => ({ findNonce: state.findNonce + 1 })),
 
     breakPinLinks: (nodeId, handle) => {
       const state = get();
@@ -1243,7 +1745,15 @@ export const useAppStore = create<AppStore>((set, get) => {
     applySource: (nextLanguage) => {
       const state = get();
       const project = activeProjectOf(state);
-      const parsed = importSource(state.sourceDraft, project.targetLanguage);
+      if (!isImportableLanguage(project.targetLanguage)) {
+        get().toast(
+          `${languageInfo(project.targetLanguage).label} is emit-only, so its source cannot be imported back.`,
+          'error'
+        );
+        return false;
+      }
+      // The guard above only lets built-in targets through: v1 addon targets are emit-only.
+      const parsed = importSource(state.sourceDraft, project.targetLanguage as LanguageId);
       if (!parsed.graphs) {
         set({ sourceIssues: parsed.issues });
         get().toast(`Source has ${parsed.issues.length} problem${parsed.issues.length === 1 ? '' : 's'}.`, 'error');
@@ -1252,6 +1762,22 @@ export const useAppStore = create<AppStore>((set, get) => {
       const targetLanguage = nextLanguage ?? project.targetLanguage;
       const draft = deepClone(project);
       draft.graphs = parsed.graphs;
+      draft.directives = { ...(project.directives ?? {}), [targetLanguage]: parsed.directives };
+      // Preserve the arrangement the user built. Importer ids are deterministic
+      // for a given function body, so (graph name, node id) matches exactly while
+      // the shape is unchanged; anything new keeps the importer's position.
+      const priorPositions = new Map<string, { x: number; y: number }>();
+      for (const graph of project.graphs) {
+        for (const node of graph.nodes) {
+          priorPositions.set(`${graph.name}\u0000${node.id}`, node.position);
+        }
+      }
+      for (const graph of parsed.graphs) {
+        for (const node of graph.nodes) {
+          const prior = priorPositions.get(`${graph.name}\u0000${node.id}`);
+          if (prior) node.position = { x: prior.x, y: prior.y };
+        }
+      }
       const main = parsed.graphs.find((g) => g.kind === 'main') ?? parsed.graphs[0];
       draft.activeGraphId = main.id;
       draft.targetLanguage = targetLanguage;
@@ -1285,7 +1811,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       set({
         prompt: {
           title: 'Apply source before switching language?',
-          message: `The ${LANGUAGES[project.targetLanguage].label} source has changes. Apply them now, or discard them and switch to ${LANGUAGES[language].label}.`,
+          message: `The ${languageInfo(project.targetLanguage).label} source has changes. Apply them now, or discard them and switch to ${languageInfo(language).label}.`,
           buttons: [
             {
               label: 'Apply & Switch',
@@ -1343,6 +1869,7 @@ function describeVariableName(graph: GraphDoc, name: string, excludeId?: string)
   if (graph.variables.some((v) => v.name === name && v.id !== excludeId)) return `A variable named "${name}" already exists in this graph.`;
   if (graph.params.some((p) => p.name === name)) return `"${name}" is already a function parameter.`;
   if (graph.nodes.some((n) => n.type === 'forLoop' && n.data.params.indexName === name)) return `"${name}" is used as a loop index.`;
+  if (graph.nodes.some((n) => n.type === 'forEach' && n.data.params.itemName === name)) return `"${name}" is used as a loop item.`;
   return null;
 }
 
@@ -1375,8 +1902,7 @@ export function useActiveGraph(): GraphDoc {
   return project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs.find((g) => g.kind === 'main') ?? project.graphs[0];
 }
 
-export function downloadText(filename: string, text: string, mime = 'text/plain') {
-  const blob = new Blob([text], { type: mime });
+export function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1386,3 +1912,10 @@ export function downloadText(filename: string, text: string, mime = 'text/plain'
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export function downloadText(filename: string, text: string, mime = 'text/plain') {
+  downloadBlob(filename, new Blob([text], { type: mime }));
+}
+
+applyTheme(activeThemeOf(useAppStore.getState().themeId, useAppStore.getState().disabledAddons));
+export { useAppStore };

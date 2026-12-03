@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "lisp-lite",
+  "name": "Lisp Lite",
+  "version": "1.0.0",
+  "description": "A compact s-expression target. Read-only: Schematic emits it but does not import it.",
+  "main": "index.ts",
+  "contributes": {
+    "languages": ["lisp-lite"]
+  }
+}

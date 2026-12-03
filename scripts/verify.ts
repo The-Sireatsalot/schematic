@@ -10,6 +10,14 @@ import { importSource } from '../src/compiler/importProgram';
 import { LANGUAGE_IDS } from '../src/types';
 import type { LanguageId, Project } from '../src/types';
 import { deepClone } from '../src/util';
+import { serializeProject } from '../src/projectFile';
+import { DB_JOURNAL_KEY, DB_KEY } from '../src/persistence';
+import { paletteGroups } from '../src/nodes';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { availableLanguageInfos, isImportableLanguage, isKnownLanguage, languageInfo } from '../src/languages';
+import { installedAddons, addonTheme } from '../src/addons/state';
+import '../src/addons/installed';
 
 let failures = 0;
 function check(condition: boolean, message: string) {
@@ -130,12 +138,105 @@ if (!rich.graphs) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Feature fixtures                                                   */
+/* ------------------------------------------------------------------ */
+
+function roundTripFixture(label: string, source: string) {
+  console.log(`\nRound-trip: ${label}`);
+  const imported = importSource(source, 'python');
+  if (!imported.graphs) {
+    failures++;
+    console.log('  FAIL initial import');
+    for (const issue of imported.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+    return;
+  }
+  const base: Project = {
+    id: `verify_${label}`,
+    name: label,
+    targetLanguage: 'python',
+    graphs: imported.graphs,
+    activeGraphId: imported.graphs[0].id,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  for (const lang of LANGUAGE_IDS as LanguageId[]) {
+    const before = compileProject(base, lang);
+    const errors = before.diagnostics.filter((d) => d.severity === 'error');
+    check(errors.length === 0, `${label} / ${lang}: compiles without errors`);
+    if (errors.length) {
+      for (const d of errors) console.log(`       ${d.message}`);
+      continue;
+    }
+    const reimported = importSource(before.code, lang);
+    if (!reimported.graphs) {
+      check(false, `${label} / ${lang}: generated source re-imports`);
+      for (const issue of reimported.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+      continue;
+    }
+    const after = compileProject(
+      { ...base, graphs: reimported.graphs, activeGraphId: reimported.graphs[0].id },
+      lang
+    );
+    check(after.code === before.code, `${label} / ${lang}: re-emitted source is byte-identical`);
+    if (after.code !== before.code) {
+      const a = before.code.split('\n');
+      const b = after.code.split('\n');
+      for (let i = 0; i < Math.max(a.length, b.length); i++) {
+        if (a[i] !== b[i]) {
+          console.log(`       line ${i + 1}: - ${a[i] ?? '<missing>'}`);
+          console.log(`       line ${i + 1}: + ${b[i] ?? '<missing>'}`);
+          if (i > 40) break;
+        }
+      }
+    }
+  }
+}
+
+roundTripFixture(
+  'lists',
+  `def main() -> None:
+    items: list[int] = [3, 5, 7]
+    items.append(9)
+    items[0] = 3
+    total: int = 0
+    for value in items:
+        total = total + value
+    print(total)
+    print(len(items))
+`
+);
+
+roundTripFixture(
+  'loop control',
+  `def main() -> None:
+    i: int = 0
+    while i < 10:
+        i = i + 1
+        if i == 3:
+            continue
+        if i == 6:
+            break
+        print(i)
+`
+);
+
+roundTripFixture(
+  'boolean text',
+  `def main() -> None:
+    flag: bool = True
+    print(flag)
+    print(not flag)
+    print("flag=" + flag)
+`
+);
+
+/* ------------------------------------------------------------------ */
 /*  Unsupported source per language                                   */
 /* ------------------------------------------------------------------ */
 
 console.log('\nUnsupported source is rejected');
 const unsupported: Array<[LanguageId, string]> = [
-  ['python', 'def main() -> None:\n    while True:\n        break\n'],
+  ['python', 'def main() -> None:\n    yield 1\n'],
   ['javascript', 'function main() {\n  switch (1) { case 1: break; }\n}\n'],
   ['typescript', 'function main(): void {\n  switch (1) { case 1: break; }\n}\n'],
   ['csharp', 'using System;\nclass Program {\n  static void Main() {\n    switch (1) { case 1: break; }\n  }\n}\n'],
@@ -236,6 +337,140 @@ checkOrdinary(
 );
 
 /* ------------------------------------------------------------------ */
+/*  Header directives survive the round-trip                           */
+/* ------------------------------------------------------------------ */
+
+console.log('\nHeader directives survive round-trip');
+
+const directiveCases: Array<{ lang: LanguageId; source: string; expect: string[] }> = [
+  {
+    lang: 'python',
+    source: 'import math\nfrom typing import List\n\ndef main() -> None:\n    print(math.sqrt(9.0))\n',
+    expect: ['import math', 'from typing import List'],
+  },
+  {
+    lang: 'javascript',
+    source: 'import { thing } from "./thing";\nfunction main() { console.log("hi"); }\n',
+    expect: ['import { thing } from "./thing";'],
+  },
+  {
+    lang: 'typescript',
+    source: 'import type { Thing } from "./thing";\nfunction main(): void { console.log("hi"); }\n',
+    expect: ['import type { Thing } from "./thing";'],
+  },
+  {
+    lang: 'csharp',
+    source: 'using System.Text;\nclass Program {\n  static void Main() { Console.WriteLine("hi"); }\n}\n',
+    expect: ['using System.Text;'],
+  },
+  {
+    lang: 'java',
+    source:
+      'import java.util.List;\npublic class Main {\n  public static void main(String[] args) { System.out.println("hi"); }\n}\n',
+    expect: ['import java.util.List;'],
+  },
+  {
+    lang: 'cpp',
+    source: '#include <vector>\nusing namespace std;\nint main() { cout << "hi" << endl; }\n',
+    expect: ['#include <vector>', 'using namespace std;'],
+  },
+  {
+    lang: 'go',
+    source: 'package main\nimport "strings"\nfunc main() {\n  fmt.Println("hi")\n}\n',
+    expect: ['import "strings"'],
+  },
+  {
+    lang: 'rust',
+    source: 'use std::collections::HashMap;\nfn main() {\n  println!("hi");\n}\n',
+    expect: ['use std::collections::HashMap;'],
+  },
+];
+
+for (const testCase of directiveCases) {
+  const imported = importSource(testCase.source, testCase.lang);
+  if (!imported.graphs) {
+    check(false, `${testCase.lang}: directive fixture imports`);
+    for (const issue of imported.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+    continue;
+  }
+  check(
+    testCase.expect.every((line) => imported.directives.includes(line)),
+    `${testCase.lang}: directives are captured on import`
+  );
+  const project: Project = {
+    id: `directives_${testCase.lang}`,
+    name: 'Directives',
+    targetLanguage: testCase.lang,
+    directives: { [testCase.lang]: imported.directives },
+    graphs: imported.graphs,
+    activeGraphId: imported.graphs[0].id,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const compiled = compileProject(project, testCase.lang);
+  check(
+    compiled.diagnostics.every((d) => d.severity !== 'error'),
+    `${testCase.lang}: directive fixture compiles`
+  );
+  check(
+    testCase.expect.every((line) => compiled.code.includes(line)),
+    `${testCase.lang}: generated code keeps the user's directives`
+  );
+  const reimported = importSource(compiled.code, testCase.lang);
+  if (!reimported.graphs) {
+    check(false, `${testCase.lang}: generated code with directives re-imports`);
+    for (const issue of reimported.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+    continue;
+  }
+  const second = compileProject(
+    { ...project, graphs: reimported.graphs, activeGraphId: reimported.graphs[0].id },
+    testCase.lang
+  );
+  check(second.code === compiled.code, `${testCase.lang}: directives re-emit byte-identically`);
+  // The first import may normalise a header (e.g. adding `using System;`), so
+  // stability is asserted on the pass after that: the list must converge, and
+  // the generated code must already have stopped changing.
+  const reimportedAgain = importSource(second.code, testCase.lang);
+  check(
+    JSON.stringify(reimportedAgain.directives) === JSON.stringify(reimported.directives),
+    `${testCase.lang}: directive list is stable after one normalising pass`
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Canonical project files                                           */
+/* ------------------------------------------------------------------ */
+
+console.log('\nCanonical project files');
+const canonImport = importSource('def main() -> None:\n    print("hi")\n', 'python');
+if (!canonImport.graphs) {
+  check(false, 'canonical fixture imports');
+} else {
+  const canonProject: Project = {
+    id: 'canon',
+    name: 'Canon',
+    schemaVersion: 1,
+    targetLanguage: 'python',
+    directives: { python: ['import math', 'from typing import List'] },
+    graphs: canonImport.graphs,
+    activeGraphId: canonImport.graphs[0].id,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const once = serializeProject(canonProject);
+  const twice = serializeProject(JSON.parse(once) as Project);
+  check(once === twice, 'canonical serialisation is stable across parse/serialise');
+  check(once.includes('"schemaVersion": 1'), 'exported projects record a schema version');
+  check(once.endsWith('\n'), 'exported projects end with a newline');
+  const parsedCanon = JSON.parse(once) as Project;
+  const graphIds = parsedCanon.graphs[0].nodes.map((n) => n.id);
+  check(
+    JSON.stringify(graphIds) === JSON.stringify([...graphIds].sort((a, b) => a.localeCompare(b))),
+    'exported nodes are sorted by id for reviewable diffs'
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  Store: failed apply leaves the graph untouched; success is undoable */
 /* ------------------------------------------------------------------ */
 
@@ -261,7 +496,7 @@ store().enterSourceMode();
 const beforeProject = structuredClone(store().projects.find((p) => p.id === store().activeProjectId)!);
 const beforePast = store().past.length;
 
-store().setSourceDraft('def main() -> None:\n    while True:\n        break\n');
+store().setSourceDraft('def main() -> None:\n    yield 1\n');
 const failed = store().applySource();
 const afterFailure = store().projects.find((p) => p.id === store().activeProjectId)!;
 check(!failed, 'invalid source does not apply');
@@ -279,6 +514,49 @@ check(store().past.length === beforePast + 1, 'valid source apply is one undo st
 store().undo();
 const afterUndo = store().projects.find((p) => p.id === store().activeProjectId)!;
 check(JSON.stringify(afterUndo.graphs) === JSON.stringify(beforeProject.graphs), 'undo restores the pre-apply graph');
+
+/* ------------------------------------------------------------------ */
+/*  Layout survives a source apply                                    */
+/* ------------------------------------------------------------------ */
+
+console.log('\nLayout survives a source apply');
+const layoutSource =
+  'def announce(message: str) -> None:\n    print(message)\n\ndef main() -> None:\n    announce("hi")\n    print("after")\n';
+const layoutImport = importSource(layoutSource, 'python');
+if (!layoutImport.graphs) {
+  check(false, 'layout fixture imports');
+} else {
+  store().importProject({
+    id: 'layout_preserve',
+    name: 'Layout',
+    schemaVersion: 1,
+    targetLanguage: 'python',
+    graphs: layoutImport.graphs,
+    activeGraphId: layoutImport.graphs[0].id,
+    createdAt: 0,
+    updatedAt: 0,
+  });
+  const currentProject = () => store().projects.find((p) => p.id === store().activeProjectId)!;
+  const moved = currentProject().graphs.find((g) => g.kind === 'main')!.nodes[0];
+  store().applyNodeChanges([{ type: 'position', id: moved.id, position: { x: 999, y: 777 } }] as never);
+  store().enterSourceMode();
+  store().applySource();
+  const preserved = currentProject()
+    .graphs.find((g) => g.kind === 'main')!
+    .nodes.find((n) => n.id === moved.id);
+  check(
+    preserved?.position.x === 999 && preserved?.position.y === 777,
+    'a source apply keeps the arrangement the user made'
+  );
+  store().relayoutProject();
+  const laidOut = currentProject()
+    .graphs.find((g) => g.kind === 'main')!
+    .nodes.find((n) => n.id === moved.id);
+  check(Boolean(laidOut) && laidOut!.position.x !== 999, 'Re-layout restores the importer arrangement');
+  const layoutPast = store().past.length;
+  check(layoutPast > 0, 'Re-layout is undoable');
+  store().undo();
+}
 
 /* ------------------------------------------------------------------ */
 /*  Function signature and call rewiring                              */
@@ -576,6 +854,218 @@ store().setSourceDraft('');
 store().flushPersist();
 const emptyDraft = JSON.parse(localStorage.getItem('schematic.db.v1')!) as { sourceDraft?: string };
 check(emptyDraft.sourceDraft === '', 'an empty unchecked draft is persisted rather than discarded');
+
+/* ------------------------------------------------------------------ */
+/*  Persistence: files, recents and the recovery journal              */
+/* ------------------------------------------------------------------ */
+
+console.log('\nPersistence: files, recents and recovery');
+check(store().fileStoreKind === 'local', 'the harness runs on the local project store');
+check(
+  !store().canOpenFiles && !store().canSaveFiles,
+  'a local-only build reports no file access instead of faking a picker'
+);
+// Leave Source mode so the file-open guard below is not answering a prompt.
+useAppStore.setState({ mode: 'graph', sourceDraft: '', sourceBase: '', sourceIssues: [], prompt: null });
+const fileProject = store().projects[0];
+const beforeRecents = store().recentFiles.length;
+const projectCount = store().projects.length;
+check(
+  store().openProjectText(serializeProject(fileProject), 'welcome.schematic.json'),
+  'a saved project file opens again'
+);
+check(store().recentFiles.length === beforeRecents + 1, 'opening a file records it in recents');
+check(store().recentFiles[0]?.path === 'welcome.schematic.json', 'the recent entry keeps the file name');
+check(store().filePath === 'welcome.schematic.json', 'the active project remembers where it came from');
+check(store().projects.length === projectCount, 'reopening a saved file updates that project in place');
+check(
+  store().projects.filter((p) => p.id === fileProject.id).length === 1,
+  'the reopened project keeps its identity'
+);
+check(!store().openProjectText('{ this is not json', null), 'a corrupt project file is rejected');
+check(store().projects.length === projectCount, 'a rejected file leaves the projects alone');
+store().flushPersist();
+const rawDb = localStorage.getItem(DB_KEY);
+const parsedDb = rawDb ? (JSON.parse(rawDb) as { recents?: unknown[]; filePath?: unknown }) : {};
+check(
+  Array.isArray(parsedDb.recents) && parsedDb.recents.length === store().recentFiles.length,
+  'recents are written to the local database'
+);
+check(parsedDb.filePath === 'welcome.schematic.json', 'the current file is written to the local database');
+check(localStorage.getItem(DB_JOURNAL_KEY) === null, 'a completed write leaves no journal behind');
+
+/* ------------------------------------------------------------------ */
+/*  Keyboard editing and preferences                                  */
+/* ------------------------------------------------------------------ */
+
+console.log('\nKeyboard editing and preferences');
+useAppStore.setState({ mode: 'graph', sourceDraft: '', sourceBase: '', sourceIssues: [], prompt: null });
+const editProject = store().projects.find((p) => p.id === store().activeProjectId)!;
+const editGraph =
+  editProject.graphs.find((g) => g.id === editProject.activeGraphId) ?? editProject.graphs[0];
+const copyTarget = editGraph.nodes.find((n) => n.type === 'print' || n.type === 'literal');
+if (!copyTarget) {
+  check(false, 'the active graph has a node to copy');
+} else {
+  store().applyNodeChanges([{ type: 'select', id: copyTarget.id, selected: true }]);
+  check(store().copySelection() === 1, 'copying a selected node fills the clipboard');
+  check(store().clipboardCount === 1, 'the clipboard count is visible to the UI');
+  const beforePaste = editGraph.nodes.length;
+  check(store().pasteClipboard() === 1, 'pasting adds the copied node');
+  const afterPaste = store().projects.find((p) => p.id === store().activeProjectId)!;
+  const pastedGraph = afterPaste.graphs.find((g) => g.id === afterPaste.activeGraphId)!;
+  check(pastedGraph.nodes.length === beforePaste + 1, 'the pasted node lands in the active graph');
+  check(
+    pastedGraph.edges.length === editGraph.edges.length,
+    'a node copied without wires pastes without wires'
+  );
+  store().undo();
+  const afterUndo = store().projects.find((p) => p.id === store().activeProjectId)!;
+  const undoneGraph = afterUndo.graphs.find((g) => g.id === afterUndo.activeGraphId)!;
+  check(undoneGraph.nodes.length === beforePaste, 'pasting is exactly one undo step');
+}
+const beforeSnap = store().snapToGrid;
+store().toggleSnapToGrid();
+check(store().snapToGrid === !beforeSnap, 'snap to grid toggles');
+const beforeMinimap = store().showMinimap;
+store().toggleMinimap();
+check(store().showMinimap === !beforeMinimap, 'the minimap toggles');
+const beforeFind = store().findNonce;
+store().requestFind();
+store().requestNodeSearch();
+check(store().findNonce === beforeFind + 1, 'the find shortcut opens a find request');
+check(store().searchNonce > 0, 'the search shortcut opens a search request');
+store().flushPersist();
+const prefDb = JSON.parse(localStorage.getItem(DB_KEY) ?? '{}') as {
+  preferences?: { snapToGrid?: boolean; showMinimap?: boolean };
+};
+check(prefDb.preferences?.snapToGrid === store().snapToGrid, 'snap to grid is persisted');
+check(prefDb.preferences?.showMinimap === store().showMinimap, 'the minimap preference is persisted');
+
+/* ------------------------------------------------------------------ */
+/*  Settings and feature packs                                        */
+/* ------------------------------------------------------------------ */
+
+console.log('\nSettings and feature packs');
+store().toggleNodePack('lists');
+check(store().disabledPacks.includes('lists'), 'a node pack can be disabled');
+check(
+  !paletteGroups(store().disabledPacks).some((group) => group.category === 'Lists'),
+  'a disabled pack leaves the palette'
+);
+check(store().addNode('listPush', { x: 0, y: 0 }) === null, 'a disabled pack cannot add a node');
+store().toggleNodePack('lists');
+check(!store().disabledPacks.includes('lists'), 'a node pack can be re-enabled');
+const settingsProject = store().projects.find((p) => p.id === store().activeProjectId)!;
+const hiddenLanguage = (LANGUAGE_IDS as LanguageId[]).find((id) => id !== settingsProject.targetLanguage)!;
+store().toggleLanguage(hiddenLanguage);
+check(store().disabledLanguages.includes(hiddenLanguage), 'a target can be hidden from the picker');
+store().toggleLanguage(hiddenLanguage);
+check(!store().disabledLanguages.includes(hiddenLanguage), 'a hidden target can be restored');
+store().toggleLanguage(settingsProject.targetLanguage);
+check(
+  !store().disabledLanguages.includes(settingsProject.targetLanguage),
+  'the project target cannot be hidden'
+);
+store().flushPersist();
+const settingsDb = JSON.parse(localStorage.getItem(DB_KEY) ?? '{}') as {
+  preferences?: { disabledPacks?: string[]; disabledLanguages?: string[] };
+};
+check(Array.isArray(settingsDb.preferences?.disabledPacks), 'pack settings are persisted');
+check(Array.isArray(settingsDb.preferences?.disabledLanguages), 'language settings are persisted');
+
+/* ------------------------------------------------------------------ */
+/*  Addon SDK                                                         */
+/* ------------------------------------------------------------------ */
+
+console.log('\nAddon SDK v1');
+const addons = installedAddons();
+check(
+  addons.map((addon) => addon.manifest.id).sort().join(',') === 'ember-theme,lisp-lite',
+  'reference addons load through the v1 loader'
+);
+check(addons.every((addon) => addon.manifest.apiVersion === 1), 'every installed addon declares apiVersion 1');
+check(isKnownLanguage('lisp-lite'), 'an addon language joins the registry');
+check(languageInfo('lisp-lite').label === 'Lisp Lite', 'an addon language provides picker info');
+check(!isImportableLanguage('lisp-lite'), 'a v1 addon target is emit-only');
+check(addonTheme('ember')?.colors['--accent'] === '#f2704a', 'a theme addon provides CSS variables');
+
+const addonProject = { ...settingsProject, targetLanguage: 'lisp-lite' };
+const addonOutput = compileProject(addonProject, 'lisp-lite');
+check(
+  addonOutput.diagnostics.every((diagnostic) => diagnostic.severity !== 'error'),
+  'a project targeting an addon compiles'
+);
+check(addonOutput.code.includes('(defn main ()'), 'the addon emitter prints the program');
+const directiveProject = {
+  ...addonProject,
+  directives: { ...(addonProject.directives ?? {}), 'lisp-lite': ['(load "prelude")'] },
+};
+check(
+  compileProject(directiveProject, 'lisp-lite').code.startsWith(';; (load "prelude")'),
+  'addon targets emit their own header directives'
+);
+
+const originalTarget = settingsProject.targetLanguage;
+store().setLanguage('lisp-lite');
+store().enterSourceMode();
+store().setSourceDraft('(defn main () (print "edited"))');
+const graphsBeforeApply = JSON.stringify(store().projects.find((p) => p.id === store().activeProjectId)?.graphs);
+check(store().applySource() === false, 'source apply is refused for an emit-only addon target');
+check(
+  JSON.stringify(store().projects.find((p) => p.id === store().activeProjectId)?.graphs) === graphsBeforeApply,
+  'a refused addon apply does not touch the graphs'
+);
+store().toggleAddon('lisp-lite');
+check(
+  !store().disabledAddons.includes('lisp-lite'),
+  'the addon providing the active target cannot be disabled'
+);
+store().setLanguage(originalTarget);
+store().requestMode('graph');
+store().toggleAddon('lisp-lite');
+check(store().disabledAddons.includes('lisp-lite'), 'an addon can be disabled');
+check(
+  !availableLanguageInfos(store().disabledLanguages, store().disabledAddons).some((info) => info.id === 'lisp-lite'),
+  'a disabled addon leaves the language picker'
+);
+store().toggleAddon('lisp-lite');
+check(
+  availableLanguageInfos(store().disabledLanguages, store().disabledAddons).some((info) => info.id === 'lisp-lite'),
+  'a re-enabled addon returns to the picker'
+);
+store().setTheme('ember');
+check(store().themeId === 'ember', 'a theme addon can be selected');
+store().toggleAddon('ember-theme');
+check(store().themeId === null, 'disabling the theme addon restores the default palette');
+store().toggleAddon('ember-theme');
+store().setTheme(null);
+store().flushPersist();
+const addonDb = JSON.parse(localStorage.getItem(DB_KEY) ?? '{}') as {
+  preferences?: { disabledAddons?: string[]; themeId?: string | null };
+};
+check(Array.isArray(addonDb.preferences?.disabledAddons), 'addon state is persisted');
+check(addonDb.preferences?.themeId === null, 'theme selection is persisted');
+
+/* ------------------------------------------------------------------ */
+/*  Committed sample projects                                         */
+/* ------------------------------------------------------------------ */
+
+console.log('\nSample projects');
+const sampleDir = join(import.meta.dir, '..', 'samples');
+const sampleFiles = readdirSync(sampleDir).filter((name) => name.endsWith('.schematic.json')).sort();
+check(sampleFiles.length === 3, `three samples are committed (${sampleFiles.length})`);
+for (const file of sampleFiles) {
+  const text = readFileSync(join(sampleDir, file), 'utf8');
+  const parsed = JSON.parse(text) as Project;
+  check(serializeProject(parsed) === text, `${file}: stored in canonical form`);
+  check(store().openProjectText(text, join(sampleDir, file)), `${file}: opens through project validation`);
+  const sample = activeProject();
+  const compiles = (LANGUAGE_IDS as LanguageId[]).every(
+    (id) => compileProject({ ...sample, targetLanguage: id }, id).diagnostics.every((d) => d.severity !== 'error')
+  );
+  check(compiles, `${file}: compiles for all eight built-in targets`);
+}
 
 /* ------------------------------------------------------------------ */
 /*  Seed project                                                      */

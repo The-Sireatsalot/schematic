@@ -6,6 +6,7 @@ import {
   Keyboard,
   Pencil,
   Plus,
+  Settings,
   SquareFunction,
   Trash2,
   Variable,
@@ -13,7 +14,9 @@ import {
 } from 'lucide-react';
 import type { DataType } from '../types';
 import { useActiveGraph, useActiveProject, useAppStore } from '../store';
-import { PIN_COLORS } from '../nodes';
+import { NODE_PACKS, PIN_COLORS } from '../nodes';
+import { languageModules } from '../languages';
+import { addonForTheme, addonThemes, installedAddons } from '../addons/state';
 import { TYPE_LABELS } from './icons';
 
 function ModalShell({
@@ -57,7 +60,7 @@ function ModalShell({
   );
 }
 
-const TYPES: DataType[] = ['int', 'float', 'bool', 'string'];
+const TYPES: DataType[] = ['int', 'float', 'bool', 'string', 'list'];
 
 function TypePicker({ value, onChange }: { value: DataType; onChange: (type: DataType) => void }) {
   return (
@@ -252,6 +255,122 @@ function ProjectDialog({ projectId, onClose }: { projectId?: string; onClose: ()
   );
 }
 
+function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const project = useActiveProject();
+  const disabledPacks = useAppStore((s) => s.disabledPacks);
+  const disabledLanguages = useAppStore((s) => s.disabledLanguages);
+  const disabledAddons = useAppStore((s) => s.disabledAddons);
+  const themeId = useAppStore((s) => s.themeId);
+  const toggleNodePack = useAppStore((s) => s.toggleNodePack);
+  const toggleLanguage = useAppStore((s) => s.toggleLanguage);
+  const toggleAddon = useAppStore((s) => s.toggleAddon);
+  const setTheme = useAppStore((s) => s.setTheme);
+  const addons = installedAddons();
+  const themes = addonThemes().filter((theme) => !disabledAddons.includes(addonForTheme(theme.id)?.manifest.id ?? ''));
+  return (
+    <ModalShell
+      title="Settings"
+      subtitle="Choose the packs and targets this editor offers."
+      icon={<Settings size={16} />}
+      onClose={onClose}
+      width={560}
+    >
+      <div className="settings-sections">
+        <section>
+          <h3>Node packs</h3>
+          <p className="settings-note">
+            Disabled packs leave the palette and search. Nodes already on a canvas keep compiling.
+          </p>
+          {NODE_PACKS.map((pack) => (
+            <label className="settings-row" key={pack.id}>
+              <input
+                type="checkbox"
+                checked={!disabledPacks.includes(pack.id)}
+                onChange={() => toggleNodePack(pack.id)}
+                aria-label={`Enable ${pack.label} pack`}
+              />
+              <span className="settings-row-text">
+                <strong>{pack.label}</strong>
+                <small>{pack.description}</small>
+              </span>
+              <span className="settings-count">{Object.keys(pack.nodes).length}</span>
+            </label>
+          ))}
+        </section>
+        <section>
+          <h3>Target languages</h3>
+          <p className="settings-note">
+            Hidden targets leave the picker. The current target always stays available, and existing
+            projects still compile.
+          </p>
+          {languageModules().map((module) => (
+            <label className="settings-row" key={module.id}>
+              <input
+                type="checkbox"
+                checked={!disabledLanguages.includes(module.id)}
+                disabled={module.id === project.targetLanguage}
+                onChange={() => toggleLanguage(module.id)}
+                aria-label={`Enable ${module.label} target`}
+              />
+              <span className="settings-row-text">
+                <strong>{module.label}</strong>
+                <small>{module.capabilities.notes}</small>
+              </span>
+            </label>
+          ))}
+        </section>
+        <section>
+          <h3>Addons</h3>
+          <p className="settings-note">
+            Installed addons contribute targets and themes. Disabling one removes its contributions;
+            projects that already use an addon target keep compiling.
+          </p>
+          {addons.map((addon) => (
+            <label className="settings-row" key={addon.manifest.id}>
+              <input
+                type="checkbox"
+                checked={!disabledAddons.includes(addon.manifest.id)}
+                onChange={() => toggleAddon(addon.manifest.id)}
+                aria-label={`Enable ${addon.manifest.name} addon`}
+              />
+              <span className="settings-row-text">
+                <strong>
+                  {addon.manifest.name} <span className="settings-count">v{addon.manifest.version}</span>
+                </strong>
+                <small>
+                  {addon.manifest.description}{' '}
+                  {addon.languages.length > 0 && `Targets: ${addon.languages.map((l) => l.label).join(', ')}. `}
+                  {addon.themes.length > 0 && `Themes: ${addon.themes.map((t) => t.label).join(', ')}.`}
+                </small>
+              </span>
+              <span className="settings-count">api v{addon.manifest.apiVersion}</span>
+            </label>
+          ))}
+          <label className="settings-row">
+            <span className="settings-row-text">
+              <strong>Theme</strong>
+              <small>Colours come from enabled theme addons; Default restores the built-in palette.</small>
+            </span>
+            <select
+              className="settings-select"
+              value={themeId ?? ''}
+              onChange={(event) => setTheme(event.target.value || null)}
+              aria-label="Theme"
+            >
+              <option value="">Default</option>
+              {themes.map((theme) => (
+                <option key={theme.id} value={theme.id}>
+                  {theme.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+      </div>
+    </ModalShell>
+  );
+}
+
 function HelpDialog({ onClose }: { onClose: () => void }) {
   return (
     <ModalShell title="Controls & Workflow" subtitle="A quick reference for moving around Schematic." icon={<Keyboard size={16} />} onClose={onClose} width={600}>
@@ -267,7 +386,12 @@ function HelpDialog({ onClose }: { onClose: () => void }) {
           <div className="shortcut-row"><span>Search compatible</span><kbd>Drop pin in empty space</kbd></div>
           <div className="shortcut-row"><span>Break pin links</span><kbd>Alt + click pin</kbd></div>
           <div className="shortcut-row"><span>Delete selection</span><kbd>Del</kbd></div>
-          <div className="shortcut-row"><span>Undo / redo</span><kbd>Ctrl+Z / Ctrl+Shift+Z</kbd></div>
+          <div className="shortcut-row"><span>Copy / paste nodes</span><kbd>Ctrl/Cmd+C / Ctrl/Cmd+V</kbd></div>
+          <div className="shortcut-row"><span>Search nodes</span><kbd>Ctrl/Cmd+K</kbd></div>
+          <div className="shortcut-row"><span>Find node</span><kbd>Ctrl/Cmd+F</kbd></div>
+          <div className="shortcut-row"><span>Snap to grid</span><kbd>Ctrl/Cmd+Shift+G</kbd></div>
+          <div className="shortcut-row"><span>Minimap</span><kbd>Ctrl/Cmd+M</kbd></div>
+          <div className="shortcut-row"><span>Undo / redo</span><kbd>Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z</kbd></div>
         </section>
         <section>
           <h3>Source</h3>
@@ -321,5 +445,6 @@ export function Dialogs() {
   if (modal.kind === 'variable') return <VariableDialog key={modal.variableId ?? 'new'} variableId={modal.variableId} onClose={closeModal} />;
   if (modal.kind === 'function') return <FunctionDialog key={modal.graphId ?? 'new'} graphId={modal.graphId} onClose={closeModal} />;
   if (modal.kind === 'project') return <ProjectDialog key={modal.projectId ?? 'new'} projectId={modal.projectId} onClose={closeModal} />;
+  if (modal.kind === 'settings') return <SettingsDialog onClose={closeModal} />;
   return <HelpDialog onClose={closeModal} />;
 }
