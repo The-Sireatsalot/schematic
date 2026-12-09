@@ -12,6 +12,22 @@ import { CodePanel } from './components/CodePanel';
 import { SourceMode } from './components/SourceMode';
 import { Dialogs } from './components/Dialogs';
 import { Toasts } from './components/Toasts';
+import { UpdateBanner } from './components/UpdateBanner';
+import { appVersion, desktopBridge } from './desktop';
+
+function VersionBadge() {
+  const updates = desktopBridge()?.updates;
+  return (
+    <button
+      className="status-item version"
+      title={updates ? 'Check for updates' : `Version ${appVersion()}`}
+      onClick={() => { void updates?.check(); }}
+      disabled={!updates}
+    >
+      v{appVersion()}
+    </button>
+  );
+}
 
 function StatusBar({ compiled }: { compiled: CompileOutput }) {
   const project = useActiveProject();
@@ -44,7 +60,7 @@ function StatusBar({ compiled }: { compiled: CompileOutput }) {
         {warnings > 0 && <span className="status-item warning">{warnings} warning{warnings === 1 ? '' : 's'}</span>}
         <span className="status-sep" />
         <span className="status-item muted">{saveState === 'saved' ? 'Saved locally' : saveState === 'saving' ? 'Saving…' : 'Not saved'}</span>
-        <span className="status-item version">v0.1.0</span>
+        <VersionBadge />
       </div>
     </footer>
   );
@@ -106,6 +122,7 @@ export default function App() {
         <SourceMode compiled={compiled} />
       )}
       <StatusBar compiled={compiled} />
+      <UpdateBanner />
       <Dialogs />
       <Toasts />
     </div>

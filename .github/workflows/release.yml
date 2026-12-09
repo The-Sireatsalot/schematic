@@ -1,0 +1,74 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      VERSION: 0.1.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install app dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Stamp the release version
+        shell: bash
+        run: |
+          node -e "const fs=require('fs');for(const f of ['package.json','desktop/package.json']){const j=JSON.parse(fs.readFileSync(f,'utf8'));j.version=process.env.VERSION;fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n');}"
+          echo "Building Schematic $VERSION"
+
+      - name: Typecheck, verify and bundle
+        run: |
+          bun run typecheck
+          bun run verify
+          bun scripts/check-layout.ts
+          bun run build
+
+      - name: Package the app and the NSIS installer
+        shell: bash
+        run: |
+          node --check desktop/main.cjs
+          node --check desktop/preload.cjs
+          rm -rf desktop/app-dist
+          cp -r dist desktop/app-dist
+          cd desktop
+          npx electron-builder --win nsis --x64 --publish never
+
+      - name: Smoke test the packaged app
+        shell: bash
+        run: |
+          OUT=$(SCHEMATIC_SMOKE=1 ./release/win-unpacked/Schematic.exe 2>&1)
+          echo "$OUT"
+          echo "$OUT" | grep -q '"errors":\[\]' || { echo "packaged app smoke test failed"; exit 1; }
+
+      - name: Publish the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: Schematic v${{ env.VERSION }}
+          body: Automatic build of `${{ github.sha }}`.
+          files: release/Schematic-Setup-*.exe
+          fail_on_unmatched_files: true

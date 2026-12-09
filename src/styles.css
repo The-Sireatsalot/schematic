@@ -2270,3 +2270,88 @@ select.node-input {
   .brand-tag, .graph-breadcrumb { display: none; }
   .source-file { min-width: 0; }
 }
+
+/* ------------------------------------------------------------------ */
+/*  Update banner                                                      */
+/* ------------------------------------------------------------------ */
+
+.update-banner {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 360px;
+  max-width: 560px;
+  padding: 9px 10px;
+  border: 1px solid #343c47;
+  border-left: 3px solid #d5a04e;
+  border-radius: 4px;
+  background: rgba(22, 27, 33, 0.98);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  color: #cfd5dc;
+  font-size: 10.5px;
+  animation: toast-in 0.16s ease-out;
+}
+.update-banner.error {
+  border-left-color: #b95a5a;
+}
+.update-banner.up-to-date,
+.update-banner.unavailable {
+  border-left-color: #4e7f9a;
+}
+.update-banner-icon {
+  flex: 0 0 auto;
+  color: #d5a04e;
+}
+.update-banner.error .update-banner-icon {
+  color: #df8484;
+}
+.update-banner-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.update-banner-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.update-progress {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: #2a3038;
+  overflow: hidden;
+}
+.update-progress > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #f2ad4c, #dc8f2c);
+  transition: width 0.15s linear;
+}
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+button.status-item.version {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: #4e5863;
+  cursor: pointer;
+}
+button.status-item.version:hover:not(:disabled) {
+  color: #c89d58;
+}
+button.status-item.version:disabled {
+  cursor: default;
+}
