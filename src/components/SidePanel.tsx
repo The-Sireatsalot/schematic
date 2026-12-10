@@ -147,7 +147,7 @@ export function SidePanel() {
       </div>
       <div className="panel-footer">
         <span>Drag a node onto the canvas</span>
-        <span className="kbd-row"><kbd> RMB</kbd> search</span>
+        <span className="kbd-row"><kbd>N</kbd> search</span>
       </div>
     </aside>
   );

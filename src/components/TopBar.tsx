@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   ChevronDown,
   Code2,
@@ -11,6 +12,7 @@ import {
   HelpCircle,
   Network,
   Pencil,
+  Play,
   Redo2,
   Save,
   Trash2,
@@ -19,6 +21,8 @@ import {
   X,
 } from 'lucide-react';
 import { LANGUAGES, type CompileOutput, type LanguageId, type Project } from '../types';
+import { EXAMPLES, buildExampleProject } from '../examples';
+import { desktopBridge, fileBaseName } from '../desktop';
 import { downloadText, useActiveProject, useAppStore } from '../store';
 import { classNames } from '../util';
 
@@ -55,10 +59,32 @@ export function TopBar({ compiled }: Props) {
   const requestDeleteProject = useAppStore((s) => s.requestDeleteProject);
   const importProject = useAppStore((s) => s.importProject);
   const toast = useAppStore((s) => s.toast);
+  const run = useAppStore((s) => s.run);
+  const openFile = useAppStore((s) => s.openFile);
+  const openFileAt = useAppStore((s) => s.openFileAt);
+  const saveFile = useAppStore((s) => s.saveFile);
   const [projectMenu, setProjectMenu] = useState(false);
   const [exportMenu, setExportMenu] = useState(false);
+  const [recentFiles, setRecentFiles] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const filesBridge = desktopBridge()?.files;
   const lang = LANGUAGES[project.targetLanguage];
+
+  useEffect(() => {
+    if (!projectMenu || !filesBridge) return;
+    let alive = true;
+    filesBridge
+      .recent()
+      .then((list) => {
+        if (alive) setRecentFiles(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (alive) setRecentFiles([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [projectMenu, filesBridge]);
 
   const closeMenus = () => {
     setProjectMenu(false);
@@ -74,6 +100,18 @@ export function TopBar({ compiled }: Props) {
   const exportSource = () => {
     downloadText(lang.filename, compiled.code);
     toast(`Exported ${lang.filename}.`, 'success');
+    closeMenus();
+  };
+
+  const addExample = (id: string) => {
+    const example = EXAMPLES.find((item) => item.id === id);
+    if (!example) return;
+    const project = buildExampleProject(example);
+    if (!project) {
+      toast('Could not load that example.', 'error');
+      return;
+    }
+    importProject(project);
     closeMenus();
   };
 
@@ -131,6 +169,26 @@ export function TopBar({ compiled }: Props) {
                 ))}
               </div>
               <div className="popover-sep" />
+              {filesBridge && (
+                <>
+                  <div className="popover-label">File</div>
+                  <button className="menu-row" onClick={() => { void openFile(); closeMenus(); }}>
+                    <FolderOpen size={14} /> Open file…
+                  </button>
+                  <button className="menu-row" onClick={() => { void saveFile(false); closeMenus(); }}>
+                    <Save size={14} /> Save file
+                  </button>
+                  <button className="menu-row" onClick={() => { void saveFile(true); closeMenus(); }}>
+                    <Save size={14} /> Save file as…
+                  </button>
+                  {recentFiles.slice(0, 4).map((file) => (
+                    <button key={file} className="menu-row" title={file} onClick={() => { void openFileAt(file); closeMenus(); }}>
+                      <FileJson size={14} /> {fileBaseName(file)}
+                    </button>
+                  ))}
+                  <div className="popover-sep" />
+                </>
+              )}
               <button className="menu-row" onClick={() => { openModal({ kind: 'project' }); closeMenus(); }}>
                 <FilePlus2 size={14} /> New project
               </button>
@@ -147,6 +205,13 @@ export function TopBar({ compiled }: Props) {
               <button className="menu-row danger" onClick={() => { requestDeleteProject(project.id); closeMenus(); }}>
                 <Trash2 size={14} /> Delete project
               </button>
+              <div className="popover-sep" />
+              <div className="popover-label">Examples</div>
+              {EXAMPLES.map((example) => (
+                <button key={example.id} className="menu-row" title={example.blurb} onClick={() => addExample(example.id)}>
+                  <BookOpen size={14} /> {example.name}
+                </button>
+              ))}
             </div>
           </>
         )}
@@ -162,6 +227,21 @@ export function TopBar({ compiled }: Props) {
       </div>
 
       <div className="topbar-spacer" />
+
+      <button
+        className="button primary compact run-button"
+        title={
+          mode === 'source'
+            ? 'Run is available in Graph mode'
+            : compiled.diagnostics.some((d) => d.severity === 'error')
+              ? 'Fix the problems before you run'
+              : 'Run this program (F5)'
+        }
+        disabled={mode === 'source' || compiled.diagnostics.some((d) => d.severity === 'error')}
+        onClick={run}
+      >
+        <Play size={13} /> Run
+      </button>
 
       <label className="language-picker" title={`Target language: ${lang.label}`}>
         <span className="language-dot" style={{ background: lang.color }} />

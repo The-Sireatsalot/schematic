@@ -10,7 +10,10 @@ export type LanguageId =
   | 'java'
   | 'cpp'
   | 'go'
-  | 'rust';
+  | 'rust'
+  | 'kotlin'
+  | 'dart'
+  | 'swift';
 
 export const LANGUAGE_IDS: LanguageId[] = [
   'python',
@@ -21,6 +24,9 @@ export const LANGUAGE_IDS: LanguageId[] = [
   'cpp',
   'go',
   'rust',
+  'kotlin',
+  'dart',
+  'swift',
 ];
 
 export interface LanguageInfo {
@@ -40,6 +46,9 @@ export const LANGUAGES: Record<LanguageId, LanguageInfo> = {
   cpp: { id: 'cpp', label: 'C++', filename: 'main.cpp', extension: 'cpp', color: '#7b9ce0' },
   go: { id: 'go', label: 'Go', filename: 'main.go', extension: 'go', color: '#63c9d9' },
   rust: { id: 'rust', label: 'Rust', filename: 'main.rs', extension: 'rs', color: '#d99a6b' },
+  kotlin: { id: 'kotlin', label: 'Kotlin', filename: 'Main.kt', extension: 'kt', color: '#a97bff' },
+  dart: { id: 'dart', label: 'Dart', filename: 'main.dart', extension: 'dart', color: '#54c5f8' },
+  swift: { id: 'swift', label: 'Swift', filename: 'main.swift', extension: 'swift', color: '#f05138' },
 };
 
 export interface Pin {

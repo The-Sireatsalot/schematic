@@ -84,6 +84,8 @@ function conversionOf(raw: RawExpr): ConvertInfo | null {
   if (cname === 'to_string' || cname === 'ToString' || lower === 'tostring') return { target: 'string', arg: args[0] };
   if (cname === 'toString') return { target: 'string', arg: args[0] };
   if (lower === 'str' || lower === 'string') return { target: 'string', arg: args[0] };
+  if (lower === 'toint' || lower === 'toint32' || lower === 'toint64') return { target: 'int', arg: args[0] };
+  if (lower === 'todouble' || lower === 'tofloat') return { target: 'float', arg: args[0] };
   if (lower === 'int' || lower === 'int32' || lower === 'int64') return { target: 'int', arg: args[0] };
   if (lower === 'float' || lower === 'double' || lower === 'float64' || lower === 'float32' || lower === 'number') {
     return { target: 'float', arg: args[0] };
@@ -123,9 +125,9 @@ function mathCallOf(raw: RawExpr): CallInfo | null {
   if (lower === 'abs' || lower === 'fabs') fn = 'abs';
   else if (lower === 'min') fn = 'min';
   else if (lower === 'max') fn = 'max';
-  else if (lower === 'floor') fn = 'floor';
-  else if (lower === 'ceil' || lower === 'ceiling') fn = 'ceil';
-  else if (lower === 'round') fn = 'round';
+  else if (lower === 'floor' || lower === 'floortodouble') fn = 'floor';
+  else if (lower === 'ceil' || lower === 'ceiling' || lower === 'ceiltodouble') fn = 'ceil';
+  else if (lower === 'round' || lower === 'roundtodouble') fn = 'round';
   else if (lower === 'sqrt') fn = 'sqrt';
   else if (lower === 'pow' || lower === 'powf') fn = 'pow';
   if (!fn) return null;
@@ -133,10 +135,14 @@ function mathCallOf(raw: RawExpr): CallInfo | null {
 }
 
 function rawMemberLength(raw: RawExpr): RawExpr | null {
-  if (raw.k === 'member' && (raw.name === 'length' || raw.name === 'Length' || raw.name === 'len')) return raw.object;
+  if (raw.k === 'member' && ['length', 'Length', 'len', 'count'].includes(raw.name)) return raw.object;
   if (raw.k === 'call') {
     if (raw.callee.k === 'name' && raw.callee.name === 'len' && raw.args.length === 1) return raw.args[0];
-    if (raw.callee.k === 'member' && ['length', 'len', 'size', 'Length'].includes(raw.callee.name) && raw.args.length === 0) {
+    if (
+      raw.callee.k === 'member' &&
+      ['length', 'len', 'size', 'Length', 'count'].includes(raw.callee.name) &&
+      raw.args.length === 0
+    ) {
       return raw.callee.object;
     }
   }
@@ -323,7 +329,13 @@ function inferParamUsage(fn: RawFunc, lang: LanguageId): Map<string, DataType> {
     } else if (raw.k === 'call') {
       for (const p of fn.params) {
         if (raw.callee.k === 'name' && raw.callee.name === 'len' && raw.args[0] && containsParam(raw.args[0], p.name)) setHint(p.name, 'string');
-        if (raw.callee.k === 'member' && (raw.callee.name === 'length' || raw.callee.name === 'size') && containsParam(raw.callee.object, p.name)) setHint(p.name, 'string');
+        if (
+          raw.callee.k === 'member' &&
+          ['length', 'size', 'count', 'Length'].includes(raw.callee.name) &&
+          containsParam(raw.callee.object, p.name)
+        ) {
+          setHint(p.name, 'string');
+        }
         const conv = conversionOf(raw);
         if (conv && conv.arg.k === 'id' && conv.arg.name === p.name && conv.target === 'float') setHint(p.name, 'float');
         const math = mathCallOf(raw);
@@ -334,7 +346,9 @@ function inferParamUsage(fn: RawFunc, lang: LanguageId): Map<string, DataType> {
       raw.args.forEach(inspectExpr);
       if (raw.callee.k === 'member') inspectExpr(raw.callee.object);
     } else if (raw.k === 'member') {
-      for (const p of fn.params) if ((raw.name === 'length' || raw.name === 'Length') && containsParam(raw.object, p.name)) setHint(p.name, 'string');
+      for (const p of fn.params) {
+        if (['length', 'Length', 'count'].includes(raw.name) && containsParam(raw.object, p.name)) setHint(p.name, 'string');
+      }
       inspectExpr(raw.object);
     } else if (raw.k === 'cast') {
       if (raw.target === 'float') {

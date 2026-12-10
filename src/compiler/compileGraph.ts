@@ -115,7 +115,7 @@ function validateGraph(graph: GraphDoc, graphs: GraphDoc[], addDiag: (m: string,
   // Function names / identifiers are checked by the project compiler.
 }
 
-export function compileProject(project: Project, language: LanguageId): CompileOutput {
+export function compileProgram(project: Project): { program: Program; diagnostics: Diagnostic[] } {
   const diagnostics: Diagnostic[] = [];
   let diagCounter = 0;
   const addDiagFor = (graphId: string) => (message: string, nodeId?: string, severity: 'error' | 'warning' = 'error') => {
@@ -194,14 +194,18 @@ export function compileProject(project: Project, language: LanguageId): CompileO
     });
   }
 
-  const program: Program = { main, functions };
+  return { program: { main, functions }, diagnostics };
+}
+
+export function compileProject(project: Project, language: LanguageId): CompileOutput {
+  const { program, diagnostics } = compileProgram(project);
   const emitter = getEmitter(language);
   let code = '';
   try {
     code = emitter.emitProgram(program);
   } catch (err) {
     diagnostics.push({
-      id: `d${diagCounter++}`,
+      id: `d${diagnostics.length}`,
       graphId: '',
       message: `Code generation failed: ${err instanceof Error ? err.message : String(err)}`,
       severity: 'error',

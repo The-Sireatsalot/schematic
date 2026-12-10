@@ -3,6 +3,7 @@ import type { Connection, EdgeChange, NodeChange } from '@xyflow/react';
 import type {
   DataType,
   GraphDoc,
+  GraphEdge,
   GraphNode,
   GraphVariable,
   LanguageId,
@@ -16,10 +17,13 @@ import { deepClone, RESERVED_WORDS, uid, validIdentifier } from './util';
 import { connectionAllowed, getNodePins, NODE_DEFS } from './nodes';
 import { canConnect } from './compiler/ir';
 import { deleteGraphNodes, reconcileNodeEdges } from './graphEdges';
-import { compileProject } from './compiler/compileGraph';
+import { compileProgram, compileProject } from './compiler/compileGraph';
+import { runProgram } from './compiler/interpreter';
 import { importSource } from './compiler/importProgram';
 import type { SourceIssue } from './compiler/exprParser';
 import { blankProject, buildSeedProject } from './seed';
+import { layoutGraph } from './layout';
+import { desktopBridge, fileBaseName } from './desktop';
 
 const DB_KEY = 'schematic.db.v1';
 
@@ -56,11 +60,16 @@ interface StoredDb {
   /** Unapplied Source text, saved so a reload cannot silently lose it. */
   sourceDraft?: string;
   sourceProjectId?: string;
+  /** A project that was saved to disk keeps its link across reloads. */
+  filePath?: string;
+  fileProjectId?: string;
 }
 
 interface AppStore {
   projects: Project[];
   activeProjectId: string;
+  filePath: string | null;
+  fileName: string | null;
   mode: ViewMode;
   past: Project[];
   future: Project[];
@@ -74,6 +83,12 @@ interface AppStore {
   focusedNodeId: string | null;
   focusNonce: number;
   fitNonce: number;
+  runLines: string[];
+  runError: string | null;
+  runSteps: number;
+  runPanelOpen: boolean;
+  runRan: boolean;
+  runProjectId: string | null;
 
   flushPersist: () => void;
 
@@ -93,6 +108,9 @@ interface AppStore {
   requestDeleteProject: (id: string) => void;
   deleteProject: (id: string) => void;
   importProject: (project: Project) => void;
+  openFile: () => Promise<void>;
+  openFileAt: (path: string) => Promise<void>;
+  saveFile: (saveAs?: boolean) => Promise<void>;
 
   setActiveGraph: (id: string) => void;
   addVariable: (name: string, type: DataType) => boolean;
@@ -114,6 +132,13 @@ interface AppStore {
   applyNodeChanges: (changes: NodeChange[]) => void;
   applyEdgeChanges: (changes: EdgeChange[]) => void;
   focusNode: (nodeId: string) => void;
+  run: () => void;
+  clearRun: () => void;
+  closeRun: () => void;
+  copySelection: () => boolean;
+  pasteClipboard: () => boolean;
+  selectAllNodes: () => boolean;
+  tidyGraph: () => void;
 
   requestMode: (mode: ViewMode) => void;
   enterSourceMode: () => void;
@@ -264,10 +289,15 @@ function loadInitial(): StoredDb {
           typeof parsed.sourceDraft === 'string' && parsed.sourceProjectId === activeProjectId
             ? parsed.sourceDraft
             : undefined;
+        const filePath =
+          typeof parsed.filePath === 'string' && parsed.fileProjectId === activeProjectId
+            ? parsed.filePath
+            : undefined;
         return {
           projects,
           activeProjectId,
           ...(sourceDraft !== undefined ? { sourceDraft, sourceProjectId: activeProjectId } : {}),
+          ...(filePath !== undefined ? { filePath, fileProjectId: activeProjectId } : {}),
         };
       }
     }
@@ -303,7 +333,25 @@ function dbFor(state: AppStore): StoredDb {
     ...(state.mode === 'source' && state.sourceDraft !== state.sourceBase
       ? { sourceDraft: state.sourceDraft, sourceProjectId: active.id }
       : {}),
+    ...(state.filePath ? { filePath: state.filePath, fileProjectId: active.id } : {}),
   };
+}
+
+let linkedWrite: Promise<unknown> = Promise.resolve();
+
+function writeLinkedFile() {
+  const state = useAppStore.getState();
+  const files = desktopBridge()?.files;
+  if (!state.filePath || !files) return;
+  const target = state.filePath;
+  const text = JSON.stringify(activeProjectOf(state), null, 2);
+  // Serialize writes so a slow, older save cannot land after a newer one.
+  linkedWrite = linkedWrite
+    .then(() => files.save(target, text))
+    .then((result) => {
+      if (result?.error) useAppStore.setState({ saveState: 'unsaved' });
+    })
+    .catch(() => undefined);
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -320,10 +368,19 @@ function writePersist() {
   try {
     localStorage.setItem(DB_KEY, JSON.stringify(dbFor(useAppStore.getState())));
     useAppStore.setState({ saveState: 'saved' });
+    writeLinkedFile();
   } catch {
     useAppStore.setState({ saveState: 'unsaved' });
   }
 }
+
+interface NodeClipboard {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  variables: Map<string, string>;
+  pastes: number;
+}
+let nodeClipboard: NodeClipboard | null = null;
 
 const initial = loadInitial();
 const initialDraft = initial.sourceDraft;
@@ -471,6 +528,55 @@ export const useAppStore = create<AppStore>((set, get) => {
     });
   };
 
+  const loadFileText = (text: string, filePath: string): boolean => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      get().toast('That file is not valid JSON.', 'error');
+      return false;
+    }
+    let candidate: unknown = parsed;
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>;
+      if (record.project !== undefined) candidate = record.project;
+      else if (Array.isArray(record.projects) && record.projects[0] !== undefined) candidate = record.projects[0];
+    }
+    if (!isProject(candidate)) {
+      get().toast('That file is not a Schematic project.', 'error');
+      return false;
+    }
+    const load = () => {
+      const project = normalizeProject({
+        ...deepClone(candidate),
+        id: uid('proj'),
+        name: candidate.name || 'Imported Project',
+        updatedAt: Date.now(),
+      });
+      set((state) => ({
+        projects: [...state.projects, project],
+        activeProjectId: project.id,
+        filePath,
+        fileName: fileBaseName(filePath),
+        past: [],
+        future: [],
+        mode: 'graph',
+        modal: null,
+        prompt: null,
+        sourceDraft: '',
+        sourceBase: '',
+        sourceIssues: [],
+        focusedNodeId: null,
+        fitNonce: state.fitNonce + 1,
+      }));
+      schedulePersist();
+      get().toast('Project opened from file.', 'success');
+    };
+    if (guardSourceChanges('opening a file', load)) return true;
+    load();
+    return true;
+  };
+
   return {
     projects: initial.projects,
     activeProjectId: initial.activeProjectId,
@@ -487,6 +593,14 @@ export const useAppStore = create<AppStore>((set, get) => {
     focusedNodeId: null,
     focusNonce: 0,
     fitNonce: 0,
+    runLines: [],
+    runError: null,
+    runSteps: 0,
+    runPanelOpen: false,
+    runRan: false,
+    runProjectId: null,
+    filePath: initial.filePath ?? null,
+    fileName: initial.filePath ? fileBaseName(initial.filePath) : null,
 
     flushPersist: () => {
       if (saveTimer) {
@@ -557,6 +671,8 @@ export const useAppStore = create<AppStore>((set, get) => {
       set((state) => ({
         projects: [...state.projects, project],
         activeProjectId: project.id,
+        filePath: null,
+        fileName: null,
         past: [],
         future: [],
         mode: 'graph',
@@ -577,6 +693,8 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (guardSourceChanges('opening another project', () => get().openProject(id))) return;
       set({
         activeProjectId: id,
+        filePath: null,
+        fileName: null,
         past: [],
         future: [],
         mode: 'graph',
@@ -615,10 +733,13 @@ export const useAppStore = create<AppStore>((set, get) => {
         return;
       }
       const projects = state.projects.filter((p) => p.id !== id);
-      const activeProjectId = state.activeProjectId === id ? projects[0].id : state.activeProjectId;
+      const deletingActive = state.activeProjectId === id;
+      const activeProjectId = deletingActive ? projects[0].id : state.activeProjectId;
       set({
         projects,
         activeProjectId,
+        filePath: deletingActive ? null : state.filePath,
+        fileName: deletingActive ? null : state.fileName,
         past: [],
         future: [],
         mode: 'graph',
@@ -645,6 +766,8 @@ export const useAppStore = create<AppStore>((set, get) => {
       set((state) => ({
         projects: [...state.projects, imported],
         activeProjectId: imported.id,
+        filePath: null,
+        fileName: null,
         past: [],
         future: [],
         mode: 'graph',
@@ -657,6 +780,59 @@ export const useAppStore = create<AppStore>((set, get) => {
       }));
       schedulePersist();
       get().toast('Project imported.', 'success');
+    },
+
+    openFile: async () => {
+      const bridge = desktopBridge();
+      if (!bridge?.files) {
+        get().toast('File opening is available in the desktop app.', 'info');
+        return;
+      }
+      const result = await bridge.files.open();
+      if (!result) return;
+      if (result.error || typeof result.text !== 'string') {
+        get().toast(result.error ?? 'Could not read that file.', 'error');
+        return;
+      }
+      loadFileText(result.text, result.path);
+    },
+
+    openFileAt: async (path) => {
+      const bridge = desktopBridge();
+      if (!bridge?.files) return;
+      const result = await bridge.files.read(path);
+      if (result.error || typeof result.text !== 'string') {
+        get().toast(result.error ?? 'Could not read that file.', 'error');
+        return;
+      }
+      loadFileText(result.text, result.path ?? path);
+    },
+
+    saveFile: async (saveAs = false) => {
+      const bridge = desktopBridge();
+      if (!bridge?.files) {
+        get().toast('File saving is available in the desktop app.', 'info');
+        return;
+      }
+      const state = get();
+      const project = activeProjectOf(state);
+      const text = JSON.stringify(project, null, 2);
+      try {
+        const result =
+          !saveAs && state.filePath
+            ? await bridge.files.save(state.filePath, text)
+            : await bridge.files.saveAs(project.name, text);
+        if (!result) return;
+        if (result.error || !result.path) {
+          get().toast(result.error ?? 'Could not save that file.', 'error');
+          return;
+        }
+        set({ filePath: result.path, fileName: fileBaseName(result.path) });
+        schedulePersist();
+        get().toast('Project saved to file.', 'success');
+      } catch (error) {
+        get().toast(`Could not save: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      }
     },
 
     setActiveGraph: (id) => {
@@ -1180,6 +1356,145 @@ export const useAppStore = create<AppStore>((set, get) => {
         focusNonce: state.focusNonce + 1,
       });
       schedulePersist();
+    },
+
+    run: () => {
+      const state = get();
+      if (state.mode !== 'graph') return;
+      const project = activeProjectOf(state);
+      const { program, diagnostics } = compileProgram(project);
+      if (diagnostics.some((d) => d.severity === 'error')) {
+        set({
+          runPanelOpen: true,
+          runRan: true,
+          runProjectId: project.id,
+          runLines: [],
+          runSteps: 0,
+          runError: 'Fix the problems before you run.',
+        });
+        return;
+      }
+      const result = runProgram(program);
+      set({
+        runPanelOpen: true,
+        runRan: true,
+        runProjectId: project.id,
+        runLines: result.lines,
+        runSteps: result.steps,
+        runError: result.error,
+      });
+    },
+
+    clearRun: () => set({ runLines: [], runError: null, runSteps: 0, runRan: false }),
+
+    closeRun: () => set({ runPanelOpen: false }),
+
+    copySelection: () => {
+      const state = get();
+      const project = activeProjectOf(state);
+      const graph = project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs[0];
+      const selected = graph.nodes.filter(
+        (node) => node.selected && node.type !== 'onStart' && node.type !== 'functionEntry'
+      );
+      if (!selected.length) return false;
+      const ids = new Set(selected.map((node) => node.id));
+      nodeClipboard = {
+        nodes: deepClone(selected),
+        edges: deepClone(graph.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target))),
+        variables: new Map(graph.variables.map((variable) => [variable.id, variable.name])),
+        pastes: 0,
+      };
+      get().toast(`Copied ${selected.length} node${selected.length === 1 ? '' : 's'}.`, 'info');
+      return true;
+    },
+
+    pasteClipboard: () => {
+      const state = get();
+      const clip = nodeClipboard;
+      if (!clip) return false;
+      const project = activeProjectOf(state);
+      const graph = project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs[0];
+      const remapped = new Map<string, GraphNode>();
+      const kept = new Set<string>();
+      for (const node of clip.nodes) {
+        if (node.type === 'onStart' || node.type === 'functionEntry') continue;
+        if (node.type === 'return' && graph.kind === 'main') continue;
+        let variableId: string | null = null;
+        if (node.type === 'setVar' || node.type === 'getVar') {
+          const name = clip.variables.get(String(node.data.params.variableId ?? ''));
+          const target = name ? graph.variables.find((variable) => variable.name === name) : undefined;
+          if (!target) continue;
+          variableId = target.id;
+        }
+        kept.add(node.id);
+        remapped.set(node.id, {
+          ...deepClone(node),
+          id: uid('n'),
+          selected: true,
+          data: {
+            ...deepClone(node.data),
+            params: { ...node.data.params, ...(variableId ? { variableId } : {}) },
+          },
+        });
+      }
+      if (!remapped.size) {
+        get().toast('Nothing to paste in this graph.', 'info');
+        return true;
+      }
+      const offset = 40 + clip.pastes * 20;
+      const pasted = [...remapped.values()].map((node) => ({
+        ...node,
+        position: { x: node.position.x + offset, y: node.position.y + offset },
+      }));
+      const edges: GraphEdge[] = clip.edges
+        .filter((edge) => kept.has(edge.source) && kept.has(edge.target))
+        .map((edge) => ({
+          ...deepClone(edge),
+          id: uid('e'),
+          source: remapped.get(edge.source)!.id,
+          target: remapped.get(edge.target)!.id,
+        }));
+      clip.pastes += 1;
+      editActive((draft) => {
+        const g = draft.graphs.find((x) => x.id === graph.id);
+        if (!g) return false;
+        for (const node of g.nodes) node.selected = false;
+        g.nodes.push(...pasted);
+        g.edges.push(...edges);
+      });
+      get().toast(`Pasted ${pasted.length} node${pasted.length === 1 ? '' : 's'}.`, 'success');
+      return true;
+    },
+
+    selectAllNodes: () => {
+      const state = get();
+      const project = activeProjectOf(state);
+      const graph = project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs[0];
+      if (!graph.nodes.length) return false;
+      const draft = deepClone(project);
+      const g = draft.graphs.find((x) => x.id === graph.id);
+      if (!g) return false;
+      for (const node of g.nodes) node.selected = true;
+      for (const edge of g.edges) edge.selected = false;
+      set({ projects: withProject(state, draft) });
+      schedulePersist();
+      return true;
+    },
+
+    tidyGraph: () => {
+      const state = get();
+      const project = activeProjectOf(state);
+      const graph = project.graphs.find((g) => g.id === project.activeGraphId) ?? project.graphs[0];
+      const positions = layoutGraph(graph, project.graphs);
+      const ok = editActive((draft) => {
+        const g = draft.graphs.find((x) => x.id === graph.id);
+        if (!g) return false;
+        for (const node of g.nodes) {
+          const position = positions.get(node.id);
+          if (position) node.position = position;
+        }
+      });
+      if (ok) get().toast('Graph arranged.', 'success');
     },
 
     requestMode: (mode) => {

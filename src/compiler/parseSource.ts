@@ -128,6 +128,7 @@ export function prepareLines(code: string, lang: LanguageId): LineInfo[] {
     if (lang === 'cpp' && trim.startsWith('#')) continue;
     if ((lang === 'csharp' || lang === 'java') && /^(using|package|import)\b/.test(trim)) continue;
     if (lang === 'cpp' && /^using\b/.test(trim)) continue;
+    if ((lang === 'kotlin' || lang === 'dart' || lang === 'swift') && /^import\b/.test(trim)) continue;
     if (lang === 'javascript' || lang === 'typescript') {
       if (inJsImport) {
         if (trim.includes('}')) inJsImport = false;
@@ -221,10 +222,16 @@ function parseParams(text: string, lang: LanguageId, isMain: boolean): RawParam[
         name = m[1];
         type = rawTypeFromText(m[2], lang);
       } else name = part;
-    } else if (lang === 'rust' || lang === 'python' || lang === 'typescript') {
+    } else if (
+      lang === 'rust' ||
+      lang === 'python' ||
+      lang === 'typescript' ||
+      lang === 'kotlin' ||
+      lang === 'swift'
+    ) {
       const colon = part.indexOf(':');
       if (colon >= 0) {
-        name = part.slice(0, colon).trim();
+        name = part.slice(0, colon).trim().replace(/^_\s+/, '');
         type = rawTypeFromText(part.slice(colon + 1), lang);
       } else name = part.replace(/=.*$/, '').trim();
     } else if (lang === 'javascript') {
@@ -293,6 +300,32 @@ export function parseFunctionHeader(line: string, lang: LanguageId): ParsedHeade
   }
   if (lang === 'rust') {
     const m = text.match(/^(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*([^{]+?))?\s*$/);
+    if (!m) return null;
+    const isMain = isMainName(m[1]);
+    return {
+      name: m[1],
+      params: isMain ? [] : parseParams(m[2], lang, isMain),
+      ret: isMain ? 'void' : m[3] ? rawTypeFromText(m[3], lang) : 'void',
+      isMain,
+    };
+  }
+  if (lang === 'kotlin') {
+    const m = text.match(
+      /^(?:(?:private|public|internal|open|override|suspend)\s+)*fun\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?::\s*([^{]+?))?\s*$/
+    );
+    if (!m) return null;
+    const isMain = isMainName(m[1]);
+    return {
+      name: m[1],
+      params: isMain ? [] : parseParams(m[2], lang, isMain),
+      ret: isMain ? 'void' : m[3] ? rawTypeFromText(m[3], lang) : 'void',
+      isMain,
+    };
+  }
+  if (lang === 'swift') {
+    const m = text.match(
+      /^(?:(?:public|private|internal|static|final|override)\s+)*func\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*([^{]+?))?\s*$/
+    );
     if (!m) return null;
     const isMain = isMainName(m[1]);
     return {
@@ -469,7 +502,16 @@ function headerCondition(header: string, keyword: string, lang: LanguageId): str
   text = text.replace(/\{\s*$/, '').trim();
   if (!text.startsWith(keyword)) return null;
   text = text.slice(keyword.length).trim();
-  if (lang === 'cpp' || lang === 'csharp' || lang === 'java' || lang === 'javascript' || lang === 'typescript') {
+  if (
+    lang === 'cpp' ||
+    lang === 'csharp' ||
+    lang === 'java' ||
+    lang === 'javascript' ||
+    lang === 'typescript' ||
+    lang === 'kotlin' ||
+    lang === 'dart' ||
+    lang === 'swift'
+  ) {
     return parenContent(text);
   }
   return text.trim();
@@ -660,6 +702,38 @@ function parseForHeader(
   issues: SourceIssue[]
 ): { index: string; first: RawExpr; last: RawExpr; step: number } | null {
   const text = header.replace(/\{\s*$/, '').trim();
+  if (lang === 'kotlin') {
+    const inner = parenContent(text);
+    if (!inner) return null;
+    let range = inner.trim();
+    let step = 1;
+    const stepM = range.match(/\s+step\s+(\d+)\s*$/);
+    if (stepM) {
+      step = Number(stepM[1]);
+      range = range.slice(0, stepM.index).trim();
+    }
+    const loopM = range.match(/^([A-Za-z_]\w*)\s+in\s+(.+)$/);
+    if (!loopM) return null;
+    const untilM = loopM[2].match(/^(.+?)\s+until\s+(.+)$/);
+    if (!untilM) return null;
+    if (step < 1) return null;
+    const first = parseExpr(untilM[1], lang, line, issues);
+    const last = parseExpr(untilM[2], lang, line, issues);
+    if (!first || !last) return null;
+    return { index: loopM[1], first, last, step };
+  }
+  if (lang === 'swift') {
+    const m = text.match(
+      /^for\s+([A-Za-z_]\w*)\s+in\s+stride\s*\(\s*from:\s*(.+?)\s*,\s*to:\s*(.+?)\s*,\s*by:\s*(\d+)\s*\)$/
+    );
+    if (!m) return null;
+    const step = Number(m[4]);
+    if (step < 1) return null;
+    const first = parseExpr(m[2], lang, line, issues);
+    const last = parseExpr(m[3], lang, line, issues);
+    if (!first || !last) return null;
+    return { index: m[1], first, last, step };
+  }
   if (lang === 'rust') {
     const m = text.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+)$/);
     if (!m) return null;
@@ -732,6 +806,10 @@ function parsePrintLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt |
   } else if (/^println!\s*\(/.test(trim)) {
     inner = parenContent(trim);
     rustFormat = true;
+  } else if (/^println\s*\(/.test(trim)) {
+    inner = parenContent(trim);
+  } else if (/^print\s*\(/.test(trim)) {
+    inner = parenContent(trim);
   } else if (/^(?:std::)?cout\b/.test(trim)) {
     const m = trim.match(/^(?:std::)?cout\s*<<\s*(.*?)\s*<<\s*(?:std::)?endl\s*;?\s*$/);
     if (m) inner = m[1];
@@ -795,7 +873,20 @@ function parseDeclLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | 
     const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
     return { k: 'decl', line: lineNum, name: m[1], type: m[2] ? rawTypeFromText(m[2], lang) : 'unknown', init: init ?? undefined };
   }
-  if (lang === 'csharp' || lang === 'java' || lang === 'cpp') {
+  if (lang === 'kotlin' || lang === 'swift') {
+    const m = stripped.match(/^(?:var|val|let)\s+([A-Za-z_]\w*)\s*(?::\s*([^=]+?))?\s*(?:=\s*(.+))?$/);
+    if (!m) return null;
+    const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
+    return { k: 'decl', line: lineNum, name: m[1], type: m[2] ? rawTypeFromText(m[2], lang) : 'unknown', init: init ?? undefined };
+  }
+  if (lang === 'dart') {
+    const m = stripped.match(/^(?:var|final|const)\s+([A-Za-z_]\w*)\s*(?::\s*([^=]+?))?\s*(?:=\s*(.+))?$/);
+    if (m) {
+      const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
+      return { k: 'decl', line: lineNum, name: m[1], type: m[2] ? rawTypeFromText(m[2], lang) : 'unknown', init: init ?? undefined };
+    }
+  }
+  if (lang === 'csharp' || lang === 'java' || lang === 'cpp' || lang === 'dart') {
     const m = stripped.match(/^([A-Za-z_][\w:.<>\[\]]*)\s+([A-Za-z_]\w*)\s*(?:=\s*(.+))?$/);
     if (!m) return null;
     if (!isTypeStart(m[1], lang)) return null;

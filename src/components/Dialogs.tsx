@@ -259,6 +259,7 @@ function HelpDialog({ onClose }: { onClose: () => void }) {
         <section>
           <h3>Graph</h3>
           <div className="shortcut-row"><span>Add node</span><kbd>Right-click</kbd></div>
+          <div className="shortcut-row"><span>Quick add node</span><kbd>N</kbd></div>
           <div className="shortcut-row"><span>Grab / move</span><kbd>Left drag</kbd></div>
           <div className="shortcut-row"><span>Marquee select</span><kbd>Left drag background</kbd></div>
           <div className="shortcut-row"><span>Pan</span><kbd>Right / middle drag</kbd></div>
@@ -268,6 +269,9 @@ function HelpDialog({ onClose }: { onClose: () => void }) {
           <div className="shortcut-row"><span>Break pin links</span><kbd>Alt + click pin</kbd></div>
           <div className="shortcut-row"><span>Delete selection</span><kbd>Del</kbd></div>
           <div className="shortcut-row"><span>Undo / redo</span><kbd>Ctrl+Z / Ctrl+Shift+Z</kbd></div>
+          <div className="shortcut-row"><span>Copy / paste nodes</span><kbd>Ctrl+C / Ctrl+V</kbd></div>
+          <div className="shortcut-row"><span>Select all nodes</span><kbd>Ctrl+A</kbd></div>
+          <div className="shortcut-row"><span>Run the program</span><kbd>F5 / Ctrl+Enter</kbd></div>
         </section>
         <section>
           <h3>Source</h3>
@@ -275,7 +279,9 @@ function HelpDialog({ onClose }: { onClose: () => void }) {
           <h3>Project</h3>
           <p>Projects save automatically in this browser. Export a project as JSON to move it between machines, or export the current source file for use elsewhere.</p>
           <h3>Typing</h3>
-          <p>Variables, parameters and functions are checked against all eight target languages. Use the language picker in the top bar to switch between Python, JavaScript, TypeScript, C#, Java, C++, Go and Rust.</p>
+          <p>Variables, parameters and functions are checked against all eleven target languages. Use the language picker in the top bar to switch between Python, JavaScript, TypeScript, C#, Java, C++, Go, Rust, Kotlin, Dart and Swift.</p>
+          <h3>Run</h3>
+          <p>Press F5 to run the graph logic inside the app and see the printed output below the canvas. The run is simulated, so every language gives the same result. A step limit stops runaway loops.</p>
         </section>
       </div>
       <div className="modal-actions">

@@ -16,7 +16,7 @@ import {
   type Node,
   type NodeTypes,
 } from '@xyflow/react';
-import { Maximize2, Minus, MousePointer2, Plus } from 'lucide-react';
+import { LayoutGrid, Maximize2, Minus, MousePointer2, Plus } from 'lucide-react';
 import type { NodeType } from '../types';
 import { connectionAllowed, getNodePins, PIN_COLORS } from '../nodes';
 import { useActiveGraph, useActiveProject, useAppStore } from '../store';
@@ -43,6 +43,7 @@ type MenuState = SearchMenu | NodeCtxMenu | null;
 function ZoomControls() {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const tidyGraph = useAppStore((s) => s.tidyGraph);
   return (
     <Panel position="bottom-left" className="zoom-panel">
       <div className="zoom-controls">
@@ -56,6 +57,10 @@ function ZoomControls() {
         <div className="zoom-sep" />
         <button className="zoom-button" title="Fit graph" onClick={() => fitView({ padding: '8%', duration: 280 })}>
           <Maximize2 size={13} />
+        </button>
+        <div className="zoom-sep" />
+        <button className="zoom-button" title="Tidy graph" onClick={tidyGraph}>
+          <LayoutGrid size={13} />
         </button>
       </div>
     </Panel>
@@ -181,6 +186,16 @@ function CanvasInner() {
     window.addEventListener('schematic:add-node', handler);
     return () => window.removeEventListener('schematic:add-node', handler);
   }, [addNode, screenToFlowPosition]);
+
+  useEffect(() => {
+    const handler = () => {
+      const rect = wrapperRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      openSearch({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+    };
+    window.addEventListener('schematic:search-node', handler);
+    return () => window.removeEventListener('schematic:search-node', handler);
+  }, [openSearch]);
 
   const onPaneContextMenu = useCallback(
     (event: MouseEvent | React.MouseEvent) => {

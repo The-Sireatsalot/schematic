@@ -1410,6 +1410,404 @@ class RustEmitter extends Emitter {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/*  Kotlin                                                             */
+/* ------------------------------------------------------------------ */
+
+class KotlinEmitter extends Emitter {
+  id: LanguageId = 'kotlin';
+  filename = 'Main.kt';
+
+  typeName(t: DataType | 'void'): string {
+    switch (t) {
+      case 'int':
+        return 'Int';
+      case 'float':
+        return 'Double';
+      case 'bool':
+        return 'Boolean';
+      case 'string':
+        return 'String';
+      case 'void':
+        return 'Unit';
+    }
+  }
+  defaultCode(t: DataType): string {
+    switch (t) {
+      case 'int':
+        return '0';
+      case 'float':
+        return '0.0';
+      case 'bool':
+        return 'false';
+      case 'string':
+        return '""';
+    }
+  }
+  intLiteral(n: number): string {
+    return String(Math.trunc(n));
+  }
+  boolLiteral(v: boolean): string {
+    return v ? 'true' : 'false';
+  }
+  stringLiteral(s: string): string {
+    return escapeString(s);
+  }
+  localDecl(name: string, type: DataType): string {
+    return `var ${name}: ${this.typeName(type)} = ${this.defaultCode(type)}`;
+  }
+  assign(name: string, code: string): string {
+    return `${name} = ${code}`;
+  }
+  cast(code: string, _from: DataType, to: DataType): string {
+    if (to === 'float') return `(${code}).toDouble()`;
+    if (to === 'int') return `(${code}).toInt()`;
+    if (to === 'string') return `(${code}).toString()`;
+    return code;
+  }
+  symbol(op: BinaryOp): string {
+    return op;
+  }
+  concatExpr(_e: Expr, left: string, right: string): { code: string; prec: number } {
+    return { code: `${left} + ${right}`, prec: 5 };
+  }
+  intDivideExpr(left: string, right: string): { code: string; prec: number } {
+    return { code: `${left} / ${right}`, prec: 6 };
+  }
+  mathExpr(fn: MathFn, args: string[], type: DataType): string {
+    const a = args[0];
+    const b = args[1];
+    const whole = type === 'int';
+    switch (fn) {
+      case 'abs':
+        return `abs(${a})`;
+      case 'min':
+        return `min(${a}, ${b})`;
+      case 'max':
+        return `max(${a}, ${b})`;
+      case 'floor':
+        return whole ? `floor((${a}).toDouble()).toInt()` : `floor(${a})`;
+      case 'ceil':
+        return whole ? `ceil((${a}).toDouble()).toInt()` : `ceil(${a})`;
+      case 'round':
+        return whole ? `round((${a}).toDouble()).toInt()` : `round(${a})`;
+      case 'sqrt':
+        return whole ? `sqrt((${a}).toDouble()).toInt()` : `sqrt(${a})`;
+      case 'pow':
+        return whole
+          ? `(${a}).toDouble().pow((${b}).toDouble()).toInt()`
+          : `(${a}).pow(${b})`;
+    }
+  }
+  callExpr(name: string, args: string[]): string {
+    return `${name}(${args.join(', ')})`;
+  }
+  lengthExpr(arg: string): string {
+    return `${arg}.length`;
+  }
+  printLines(code: string): string[] {
+    return [`println(${code})`];
+  }
+  exprStatement(code: string): string[] {
+    return [code];
+  }
+  returnLine(code?: string): string {
+    return code === undefined ? 'return' : `return ${code}`;
+  }
+  condition(cond: string): string {
+    return `(${cond})`;
+  }
+  ifParts(): IfParts {
+    return { open: 'if ', close: ' {', elseOpen: '} else {', empty: '' };
+  }
+  whileOpen(cond: string): string {
+    return `while (${cond}) {`;
+  }
+  forOpen(index: string, first: string, last: string, step: number): string {
+    const range = step === 1 ? `${first} until ${last}` : `${first} until ${last} step ${step}`;
+    return `for (${index} in ${range}) {`;
+  }
+  functionHeader(fn: CompiledFunc, name?: string): string {
+    const params = fn.params.map((p) => `${p.name}: ${this.typeName(p.type)}`).join(', ');
+    const ret = fn.returnType === 'void' ? '' : `: ${this.typeName(fn.returnType)}`;
+    return `fun ${name || fn.name}(${params})${ret}`;
+  }
+  emitProgram(program: Program): string {
+    const lines: string[] = ['import kotlin.math.*', ''];
+    for (const fn of program.functions) {
+      lines.push(...this.braceFunction(fn, this.functionHeader(fn)));
+      lines.push('');
+    }
+    lines.push(...this.braceFunction(program.main, 'fun main()'));
+    return lines.join('\n') + '\n';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Dart                                                               */
+/* ------------------------------------------------------------------ */
+
+class DartEmitter extends Emitter {
+  id: LanguageId = 'dart';
+  filename = 'main.dart';
+
+  typeName(t: DataType | 'void'): string {
+    switch (t) {
+      case 'int':
+        return 'int';
+      case 'float':
+        return 'double';
+      case 'bool':
+        return 'bool';
+      case 'string':
+        return 'String';
+      case 'void':
+        return 'void';
+    }
+  }
+  defaultCode(t: DataType): string {
+    switch (t) {
+      case 'int':
+        return '0';
+      case 'float':
+        return '0.0';
+      case 'bool':
+        return 'false';
+      case 'string':
+        return '""';
+    }
+  }
+  intLiteral(n: number): string {
+    return String(Math.trunc(n));
+  }
+  boolLiteral(v: boolean): string {
+    return v ? 'true' : 'false';
+  }
+  stringLiteral(s: string): string {
+    return escapeString(s);
+  }
+  localDecl(name: string, type: DataType): string {
+    return `${this.typeName(type)} ${name} = ${this.defaultCode(type)};`;
+  }
+  assign(name: string, code: string): string {
+    return `${name} = ${code};`;
+  }
+  cast(code: string, _from: DataType, to: DataType): string {
+    if (to === 'float') return `(${code}).toDouble()`;
+    if (to === 'int') return `(${code}).toInt()`;
+    if (to === 'string') return `(${code}).toString()`;
+    return code;
+  }
+  symbol(op: BinaryOp): string {
+    return op;
+  }
+  concatExpr(_e: Expr, left: string, right: string, lt: DataType, rt: DataType): { code: string; prec: number } {
+    const l = lt === 'string' ? left : `(${left}).toString()`;
+    const r = rt === 'string' ? right : `(${right}).toString()`;
+    return { code: `${l} + ${r}`, prec: 5 };
+  }
+  intDivideExpr(left: string, right: string): { code: string; prec: number } {
+    return { code: `${left} ~/ ${right}`, prec: 6 };
+  }
+  mathExpr(fn: MathFn, args: string[], type: DataType): string {
+    const a = args[0];
+    const b = args[1];
+    const whole = type === 'int';
+    switch (fn) {
+      case 'abs':
+        return `(${a}).abs()`;
+      case 'min':
+        return `min(${a}, ${b})`;
+      case 'max':
+        return `max(${a}, ${b})`;
+      case 'floor':
+        return whole ? `(${a}).floor()` : `(${a}).floorToDouble()`;
+      case 'ceil':
+        return whole ? `(${a}).ceil()` : `(${a}).ceilToDouble()`;
+      case 'round':
+        return whole ? `(${a}).round()` : `(${a}).roundToDouble()`;
+      case 'sqrt':
+        return whole ? `sqrt((${a}).toDouble()).toInt()` : `sqrt(${a})`;
+      case 'pow':
+        return whole ? `pow(${a}, ${b}).toInt()` : `pow(${a}, ${b}).toDouble()`;
+    }
+  }
+  callExpr(name: string, args: string[]): string {
+    return `${name}(${args.join(', ')})`;
+  }
+  lengthExpr(arg: string): string {
+    return `${arg}.length`;
+  }
+  printLines(code: string): string[] {
+    return [`print(${code})`];
+  }
+  exprStatement(code: string): string[] {
+    return [`${code};`];
+  }
+  returnLine(code?: string): string {
+    return code === undefined ? 'return;' : `return ${code};`;
+  }
+  condition(cond: string): string {
+    return `(${cond})`;
+  }
+  ifParts(): IfParts {
+    return { open: 'if ', close: ' {', elseOpen: '} else {', empty: '' };
+  }
+  whileOpen(cond: string): string {
+    return `while (${cond}) {`;
+  }
+  forOpen(index: string, first: string, last: string, step: number): string {
+    return `for (int ${index} = ${first}; ${index} < ${last}; ${index} += ${step}) {`;
+  }
+  functionHeader(fn: CompiledFunc, name?: string): string {
+    const params = fn.params.map((p) => `${this.typeName(p.type)} ${p.name}`).join(', ');
+    return `${this.typeName(fn.returnType)} ${name || fn.name}(${params})`;
+  }
+  emitProgram(program: Program): string {
+    const lines: string[] = ["import 'dart:math';", ''];
+    for (const fn of program.functions) {
+      lines.push(...this.braceFunction(fn, this.functionHeader(fn)));
+      lines.push('');
+    }
+    lines.push(...this.braceFunction(program.main, 'void main()'));
+    return lines.join('\n') + '\n';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Swift                                                              */
+/* ------------------------------------------------------------------ */
+
+class SwiftEmitter extends Emitter {
+  id: LanguageId = 'swift';
+  filename = 'main.swift';
+
+  typeName(t: DataType | 'void'): string {
+    switch (t) {
+      case 'int':
+        return 'Int';
+      case 'float':
+        return 'Double';
+      case 'bool':
+        return 'Bool';
+      case 'string':
+        return 'String';
+      case 'void':
+        return 'Void';
+    }
+  }
+  defaultCode(t: DataType): string {
+    switch (t) {
+      case 'int':
+        return '0';
+      case 'float':
+        return '0.0';
+      case 'bool':
+        return 'false';
+      case 'string':
+        return '""';
+    }
+  }
+  intLiteral(n: number): string {
+    return String(Math.trunc(n));
+  }
+  boolLiteral(v: boolean): string {
+    return v ? 'true' : 'false';
+  }
+  stringLiteral(s: string): string {
+    return escapeString(s);
+  }
+  localDecl(name: string, type: DataType): string {
+    return `var ${name}: ${this.typeName(type)} = ${this.defaultCode(type)}`;
+  }
+  assign(name: string, code: string): string {
+    return `${name} = ${code}`;
+  }
+  cast(code: string, _from: DataType, to: DataType): string {
+    if (to === 'float') return `Double(${code})`;
+    if (to === 'int') return `Int(${code})`;
+    if (to === 'string') return `String(${code})`;
+    return code;
+  }
+  symbol(op: BinaryOp): string {
+    return op;
+  }
+  concatExpr(_e: Expr, left: string, right: string, lt: DataType, rt: DataType): { code: string; prec: number } {
+    const l = lt === 'string' ? left : `String(${left})`;
+    const r = rt === 'string' ? right : `String(${right})`;
+    return { code: `${l} + ${r}`, prec: 5 };
+  }
+  intDivideExpr(left: string, right: string): { code: string; prec: number } {
+    return { code: `${left} / ${right}`, prec: 6 };
+  }
+  mathExpr(fn: MathFn, args: string[], type: DataType): string {
+    const a = args[0];
+    const b = args[1];
+    const whole = type === 'int';
+    switch (fn) {
+      case 'abs':
+        return `abs(${a})`;
+      case 'min':
+        return `min(${a}, ${b})`;
+      case 'max':
+        return `max(${a}, ${b})`;
+      case 'floor':
+        return whole ? `Int(floor(Double(${a})))` : `floor(${a})`;
+      case 'ceil':
+        return whole ? `Int(ceil(Double(${a})))` : `ceil(${a})`;
+      case 'round':
+        return whole ? `Int(round(Double(${a})))` : `round(${a})`;
+      case 'sqrt':
+        return whole ? `Int(sqrt(Double(${a})))` : `sqrt(${a})`;
+      case 'pow':
+        return whole ? `Int(pow(Double(${a}), Double(${b})))` : `pow(${a}, ${b})`;
+    }
+  }
+  callExpr(name: string, args: string[]): string {
+    return `${name}(${args.join(', ')})`;
+  }
+  lengthExpr(arg: string): string {
+    return `${arg}.count`;
+  }
+  printLines(code: string): string[] {
+    return [`print(${code})`];
+  }
+  exprStatement(code: string): string[] {
+    return [code];
+  }
+  returnLine(code?: string): string {
+    return code === undefined ? 'return' : `return ${code}`;
+  }
+  condition(cond: string): string {
+    return `(${cond})`;
+  }
+  ifParts(): IfParts {
+    return { open: 'if ', close: ' {', elseOpen: '} else {', empty: '' };
+  }
+  whileOpen(cond: string): string {
+    return `while (${cond}) {`;
+  }
+  forOpen(index: string, first: string, last: string, step: number): string {
+    return `for ${index} in stride(from: ${first}, to: ${last}, by: ${step}) {`;
+  }
+  functionHeader(fn: CompiledFunc, name?: string): string {
+    const params = fn.params.map((p) => `_ ${p.name}: ${this.typeName(p.type)}`).join(', ');
+    const ret = fn.returnType === 'void' ? '' : ` -> ${this.typeName(fn.returnType)}`;
+    return `func ${name || fn.name}(${params})${ret}`;
+  }
+  emitProgram(program: Program): string {
+    const lines: string[] = ['import Foundation', ''];
+    for (const fn of program.functions) {
+      lines.push(...this.braceFunction(fn, this.functionHeader(fn)));
+      lines.push('');
+    }
+    lines.push(...this.braceFunction(program.main, 'func main()'));
+    lines.push('');
+    lines.push('main()');
+    return lines.join('\n') + '\n';
+  }
+}
+
 const EMITTERS: Record<LanguageId, Emitter> = {
   python: new PythonEmitter(),
   javascript: new JsEmitter(),
@@ -1419,6 +1817,9 @@ const EMITTERS: Record<LanguageId, Emitter> = {
   cpp: new CppEmitter(),
   go: new GoEmitter(),
   rust: new RustEmitter(),
+  kotlin: new KotlinEmitter(),
+  dart: new DartEmitter(),
+  swift: new SwiftEmitter(),
 };
 
 export function getEmitter(language: LanguageId): Emitter {

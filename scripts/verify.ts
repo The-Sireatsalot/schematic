@@ -6,7 +6,9 @@
  * 3. A successful source apply is exactly one undo step.
  */
 import { compileProject } from '../src/compiler/compileGraph';
-import { importSource } from '../src/compiler/importProgram';
+import { importSource, layoutNodeSize } from '../src/compiler/importProgram';
+import { EXAMPLES } from '../src/examples';
+import { layoutGraph } from '../src/layout';
 import { LANGUAGE_IDS } from '../src/types';
 import type { LanguageId, Project } from '../src/types';
 import { deepClone } from '../src/util';
@@ -54,6 +56,9 @@ def main() -> None:
     announce(label)
     ratio = math.sqrt(9.0)
     ratio = max(ratio, 1.5)
+    ratio = math.floor(ratio)
+    ratio = math.ceil(ratio)
+    ratio = math.round(ratio)
     ratio = clamp01(ratio)
     enabled = not (total > 4)
     if enabled:
@@ -70,7 +75,11 @@ def main() -> None:
         print(i)
     while total > 10:
         total = total - 1
+    total = total // 2
     print(total)
+    print("total: " + total)
+    for k in range(0, 6, 2):
+        print(k)
 
 if __name__ == "__main__":
     main()
@@ -589,6 +598,77 @@ for (const lang of LANGUAGE_IDS as LanguageId[]) {
     out.diagnostics.every((d) => d.severity !== 'error'),
     `${lang}: seed project compiles`
   );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Examples                                                          */
+/* ------------------------------------------------------------------ */
+
+console.log('\nExamples');
+for (const example of EXAMPLES) {
+  const parsed = importSource(example.source, 'python');
+  check(Boolean(parsed.graphs), `${example.name}: source imports`);
+  if (!parsed.graphs) {
+    for (const issue of parsed.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+    continue;
+  }
+  const base: Project = {
+    id: `example_${example.id}`,
+    name: example.name,
+    targetLanguage: 'python',
+    graphs: parsed.graphs,
+    activeGraphId: parsed.graphs[0].id,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  for (const lang of LANGUAGE_IDS as LanguageId[]) {
+    const before = compileProject(base, lang);
+    const errors = before.diagnostics.filter((d) => d.severity === 'error');
+    check(errors.length === 0, `${example.name} ${lang}: compiles`);
+    if (errors.length) {
+      for (const diagnostic of errors) console.log(`       ${diagnostic.message}`);
+      continue;
+    }
+    const again = importSource(before.code, lang);
+    if (!again.graphs) {
+      check(false, `${example.name} ${lang}: generated source re-imports`);
+      for (const issue of again.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+      continue;
+    }
+    const after = compileProject(
+      { ...base, graphs: again.graphs, activeGraphId: again.graphs[0].id },
+      lang
+    );
+    check(after.code === before.code, `${example.name} ${lang}: round-trip is byte-identical`);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Tidy layout                                                       */
+/* ------------------------------------------------------------------ */
+
+console.log('\nTidy layout');
+for (const example of EXAMPLES) {
+  const parsed = importSource(example.source, 'python');
+  if (!parsed.graphs) continue;
+  for (const graph of parsed.graphs) {
+    const positions = layoutGraph(graph, parsed.graphs);
+    check(positions.size === graph.nodes.length, `${example.name} / ${graph.name}: every node has a position`);
+    const boxes = graph.nodes.map((node) => {
+      const position = positions.get(node.id)!;
+      const size = layoutNodeSize(node, graph, parsed.graphs);
+      return { id: node.id, x: position.x, y: position.y, ...size };
+    });
+    let overlaps = 0;
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i];
+        const b = boxes[j];
+        if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) overlaps += 1;
+      }
+    }
+    check(overlaps === 0, `${example.name} / ${graph.name}: no overlapping nodes`);
+  }
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);

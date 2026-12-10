@@ -132,7 +132,7 @@ export function rawTypeFromText(text: string, lang: LanguageId): RawType {
 /*  Lexer                                                              */
 /* ------------------------------------------------------------------ */
 
-const MULTI_OPS = ['===', '!==', '==', '!=', '<=', '>=', '&&', '||', '+=', '-=', '*=', '/=', ':=', '->', '::', '..', '//', '**'];
+const MULTI_OPS = ['===', '!==', '==', '!=', '<=', '>=', '&&', '||', '+=', '-=', '*=', '/=', ':=', '->', '::', '..', '//', '**', '~/'];
 
 function isIdStart(ch: string): boolean {
   return /[A-Za-z_]/.test(ch);
@@ -179,7 +179,12 @@ function decodeString(raw: string): string {
   return out;
 }
 
-export function tokenizeExpression(text: string, line: number, baseCol = 1): { tokens: Token[]; error?: string } {
+export function tokenizeExpression(
+  text: string,
+  line: number,
+  baseCol = 1,
+  lang?: LanguageId
+): { tokens: Token[]; error?: string } {
   const tokens: Token[] = [];
   let i = 0;
   while (i < text.length) {
@@ -188,7 +193,8 @@ export function tokenizeExpression(text: string, line: number, baseCol = 1): { t
       i++;
       continue;
     }
-    if (ch === '/' && text[i + 1] === '/') break;
+    // Python uses // for integer division; a double slash is a comment elsewhere.
+    if (ch === '/' && text[i + 1] === '/' && lang !== 'python') break;
     if (ch === '#' && text[i + 1] !== undefined) {
       // A stray comment marker; expressions never contain #.
       break;
@@ -212,6 +218,14 @@ export function tokenizeExpression(text: string, line: number, baseCol = 1): { t
         j++;
       }
       if (!closed) return { tokens, error: 'Unterminated string literal.' };
+      // Interpolation would silently become a literal after import, so reject it.
+      if ((lang === 'kotlin' || lang === 'dart') && /(^|[^\\])\$\{?[A-Za-z_]/.test(raw)) {
+        return { tokens, error: 'String interpolation is not supported. Join text with +.' };
+      }
+      const swiftInterp = raw.indexOf('\\(');
+      if (lang === 'swift' && swiftInterp >= 0 && raw[swiftInterp - 1] !== '\\') {
+        return { tokens, error: 'String interpolation is not supported. Join text with +.' };
+      }
       tokens.push({ t: 'str', v: decodeString(raw), line, col: baseCol + i });
       i = j + 1;
       continue;
@@ -345,7 +359,8 @@ class ExprParser {
     if (t.t === 'id' && t.v === 'and') return { op: '&&', prec: 2 };
     if (t.t === 'id' && t.v === 'or') return { op: '||', prec: 1 };
     if (t.t !== 'op') return null;
-    const op = t.v;
+    // Dart uses ~/ for truncating integer division; the IR has one form.
+    const op = t.v === '~/' ? '//' : t.v;
     if (op === '=' || op === '+=' || op === '-=' || op === '*=' || op === '/=') return null;
     const prec = PRECEDENCE[op];
     if (prec === undefined) return null;
@@ -558,7 +573,7 @@ export function parseExpressionText(
   line: number,
   baseCol = 1
 ): { expr: RawExpr | null; errors: SourceIssue[] } {
-  const tok = tokenizeExpression(text, line, baseCol);
+  const tok = tokenizeExpression(text, line, baseCol, lang);
   if (tok.error) {
     return { expr: null, errors: [{ message: tok.error, line, column: baseCol, severity: 'error' }] };
   }

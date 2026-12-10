@@ -441,11 +441,17 @@ kbd {
   top: calc(100% + 7px);
   left: 0;
   width: 288px;
+  max-height: min(680px, calc(100vh - 96px));
+  overflow-y: auto;
 }
 .export-menu {
   top: calc(100% + 7px);
   right: 0;
   width: 240px;
+}
+.menu-row {
+  overflow: hidden;
+  white-space: nowrap;
 }
 .menu-backdrop {
   position: fixed;
@@ -2354,4 +2360,100 @@ button.status-item.version:hover:not(:disabled) {
 }
 button.status-item.version:disabled {
   cursor: default;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Run panel                                                          */
+/* ------------------------------------------------------------------ */
+
+.canvas-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.canvas-column .graph-canvas {
+  flex: 1;
+  min-height: 0;
+}
+.run-button {
+  margin-right: 2px;
+}
+.run-panel {
+  flex: 0 0 188px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #0d1116;
+  border-top: 1px solid #242a31;
+}
+.run-head {
+  flex: 0 0 auto;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 11px;
+  border-bottom: 1px solid #1d232a;
+  background: #0e1217;
+}
+.run-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #a9b2bc;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.run-tag {
+  padding: 1px 6px;
+  border: 1px solid #2a3139;
+  border-radius: 99px;
+  color: #6d7885;
+  font-size: 8.5px;
+  letter-spacing: 0.03em;
+}
+.run-steps {
+  margin-left: auto;
+  color: #5f6a77;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.run-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.run-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 7px 12px 10px;
+  font-family: 'Consolas', 'Roboto Mono', monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #c3cad2;
+}
+.run-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.run-line.error {
+  color: #e07777;
+}
+.run-empty {
+  color: #5d6773;
+  font-family: 'Roboto', sans-serif;
+  font-size: 11px;
+  font-style: italic;
+}
+.run-done {
+  margin-top: 5px;
+  color: #5b8f7e;
+  font-size: 9px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
 }

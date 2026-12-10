@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, protocol, ipcMain, net } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, protocol, ipcMain, net } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -96,6 +96,113 @@ async function serveAppFile(request) {
 
 function registerAppProtocol() {
   protocol.handle(APP_SCHEME, serveAppFile);
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Project files                                                              */
+/* -------------------------------------------------------------------------- */
+
+const MAX_PROJECT_BYTES = 5 * 1024 * 1024;
+
+function recentFile() {
+  return path.join(app.getPath('userData'), 'recent-projects.json');
+}
+
+function recentList() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(recentFile(), 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry) => typeof entry === 'string' && fs.existsSync(entry)).slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+function writeRecent(list) {
+  try {
+    fs.mkdirSync(path.dirname(recentFile()), { recursive: true });
+    fs.writeFileSync(recentFile(), JSON.stringify(list.slice(0, 8), null, 2));
+  } catch {
+    // A recent list is a convenience; losing it must not block a save.
+  }
+}
+
+function rememberFile(file) {
+  const list = recentList().filter((entry) => entry !== file);
+  list.unshift(file);
+  writeRecent(list);
+}
+
+async function readProjectFile(file) {
+  const stat = await fs.promises.stat(file);
+  if (!stat.isFile()) throw new Error('That path is not a file.');
+  if (stat.size > MAX_PROJECT_BYTES) throw new Error('That file is larger than the 5 MB limit.');
+  return fs.promises.readFile(file, 'utf8');
+}
+
+async function writeProjectFile(file, text) {
+  if (typeof file !== 'string' || !file) throw new Error('No file path.');
+  if (typeof text !== 'string') throw new Error('No project text.');
+  if (Buffer.byteLength(text, 'utf8') > MAX_PROJECT_BYTES) throw new Error('That project is larger than the 5 MB limit.');
+  await fs.promises.writeFile(file, text, 'utf8');
+  rememberFile(file);
+  return file;
+}
+
+function fileError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function registerFileIpc() {
+  ipcMain.handle('file:open', async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [{ name: 'Schematic project', extensions: ['json'] }],
+    });
+    const file = result.filePaths?.[0];
+    if (result.canceled || !file) return null;
+    try {
+      return { path: file, text: await readProjectFile(file) };
+    } catch (error) {
+      return { path: file, error: fileError(error) };
+    }
+  });
+
+  ipcMain.handle('file:read', async (_event, file) => {
+    if (typeof file !== 'string' || !file) return { error: 'No file path.' };
+    try {
+      return { path: file, text: await readProjectFile(file) };
+    } catch (error) {
+      return { path: file, error: fileError(error) };
+    }
+  });
+
+  ipcMain.handle('file:save', async (_event, file, text) => {
+    if (typeof file !== 'string' || !file) return { error: 'No file path.' };
+    try {
+      await writeProjectFile(file, text);
+      return { path: file };
+    } catch (error) {
+      return { error: fileError(error) };
+    }
+  });
+
+  ipcMain.handle('file:saveAs', async (_event, name, text) => {
+    const safeName = String(name ?? 'project').replace(/[^a-z0-9 _-]+/gi, '').trim() || 'project';
+    const result = await dialog.showSaveDialog({
+      defaultPath: path.join(app.getPath('documents'), `${safeName}.schematic.json`),
+      filters: [{ name: 'Schematic project', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    try {
+      await writeProjectFile(result.filePath, text);
+      return { path: result.filePath };
+    } catch (error) {
+      return { error: fileError(error) };
+    }
+  });
+
+  ipcMain.handle('file:recent', () => recentList());
 }
 
 /* -------------------------------------------------------------------------- */
@@ -451,6 +558,50 @@ async function runSmoke(win) {
     errors.push(`source mode: ${String(error)}`);
   }
 
+  let save = null;
+  if (process.env.SCHEMATIC_SMOKE_SAVE === '1') {
+    save = {};
+    const file = path.join(app.getPath('userData'), 'smoke-project.schematic.json');
+    try {
+      await writeProjectFile(file, JSON.stringify({ smoke: true }));
+      const text = await readProjectFile(file);
+      save.bytes = Buffer.byteLength(text, 'utf8');
+      save.ok = text.includes('smoke');
+      save.recent = recentList().includes(file);
+      fs.unlinkSync(file);
+      if (!save.ok) errors.push('file smoke: the saved text did not read back');
+      if (!save.recent) errors.push('file smoke: the saved path was not remembered');
+    } catch (error) {
+      errors.push(`file smoke: ${String(error)}`);
+    }
+  }
+
+  let run = null;
+  if (process.env.SCHEMATIC_SMOKE_RUN === '1') {
+    run = {};
+    try {
+      await win.webContents.executeJavaScript(`(() => {
+        const button = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Graph');
+        button?.click();
+        return Boolean(button);
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const clicked = await win.webContents.executeJavaScript(`(() => {
+        const button = document.querySelector('.run-button');
+        button?.click();
+        return Boolean(button);
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      run.clicked = clicked;
+      run.text = await win.webContents.executeJavaScript(`(() => (document.querySelector('.run-panel')?.innerText || '').replace(/\\s+/g, ' ').trim())()`);
+      if (!clicked) errors.push('run button was not found');
+      if (!String(run.text || '').includes('Hello, Buffy')) errors.push('run output did not show the seed greeting');
+      if (shotPath) await capture(shotPath.replace(/\.png$/i, '.run.png'));
+    } catch (error) {
+      errors.push(`run smoke: ${String(error)}`);
+    }
+  }
+
   let update = null;
   if (process.env.SCHEMATIC_SMOKE_UPDATE_PROBE === '1') {
     update = {};
@@ -513,7 +664,7 @@ async function runSmoke(win) {
     }
   }
 
-  console.log(`SMOKE_RESULT ${JSON.stringify({ ...result, source, update, errors })}`);
+  console.log(`SMOKE_RESULT ${JSON.stringify({ ...result, source, save, run, update, errors })}`);
   if (errors.length) process.exitCode = 1;
   app.quit();
 }
@@ -522,6 +673,7 @@ app.whenReady().then(() => {
   app.setAppUserModelId('com.schematic.ide');
   Menu.setApplicationMenu(null);
   registerAppProtocol();
+  registerFileIpc();
   registerUpdateIpc();
   createWindow();
   scheduleUpdateChecks();
