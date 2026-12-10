@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Handle, Position, useUpdateNodeInternals, type Node, type NodeProps } from '@xyflow/react';
-import type { DataType, GraphDoc, GraphNode, MathFn, NodeParams, NodeType } from '../types';
+import type { DataType, GraphDoc, GraphNode, MathFn, NodeParams, NodeType, PrimitiveType } from '../types';
+import { isListType, listElem } from '../types';
 import {
   BINARY_OPS,
   BINARY_OP_LABELS,
@@ -261,6 +262,70 @@ function ParamsEditor({ nodeId, nodeType, params, graph }: { nodeId: string; nod
             onKeyDown={(e) => e.stopPropagation()}
           />
         </label>
+      </div>
+    );
+  }
+
+  if (nodeType === 'newList') {
+    return (
+      <div className="node-params">
+        <div className="param-row">
+          <span className="param-label">Element</span>
+          <select
+            className="nodrag node-input"
+            value={String(params.elemType ?? 'int')}
+            onChange={(e) => set({ elemType: e.target.value as PrimitiveType })}
+            onClick={toggleSafe}
+            onPointerDown={toggleSafe}
+          >
+            <option value="int">Integer</option>
+            <option value="float">Float</option>
+            <option value="bool">Boolean</option>
+            <option value="string">Text</option>
+          </select>
+        </div>
+      </div>
+    );
+  }
+
+  if (nodeType === 'listPush' || nodeType === 'listSet') {
+    const listVars = graph.variables.filter((v) => isListType(v.type));
+    return (
+      <div className="node-params">
+        <div className="param-row">
+          <span className="param-label">List</span>
+          <select
+            className="nodrag node-input"
+            value={String(params.variableId ?? '')}
+            onChange={(e) => set({ variableId: e.target.value })}
+            onClick={toggleSafe}
+            onPointerDown={toggleSafe}
+          >
+            {listVars.length === 0 && <option value="">No list variables</option>}
+            {listVars.map((v) => (
+              <option key={v.id} value={v.id}>{v.name} · {isListType(v.type) ? listElem(v.type) : v.type}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+    );
+  }
+
+  if (nodeType === 'forEach') {
+    return (
+      <div className="node-params">
+        <div className="param-row">
+          <span className="param-label">Item</span>
+          <input
+            className="nodrag node-input"
+            value={String(params.itemName ?? 'item')}
+            onChange={(e) => textEdit('itemName', e.target.value)}
+            onFocus={onFocus}
+            onClick={toggleSafe}
+            onPointerDown={toggleSafe}
+            onKeyDown={(e) => e.stopPropagation()}
+          />
+        </div>
       </div>
     );
   }

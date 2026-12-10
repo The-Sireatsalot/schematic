@@ -3,7 +3,9 @@ import type {
   LanguageId,
   BinaryOp,
   MathFn,
+  PrimitiveType,
 } from '../types';
+import { isListType, listElem } from '../types';
 import { formatFloat, escapeString } from '../util';
 import {
   type CompiledFunc,
@@ -46,6 +48,13 @@ function scanExpr(e: Expr, flags: { math: boolean; print: boolean; concat: boole
     case 'call':
       e.args.forEach((a) => scanExpr(a, flags));
       break;
+    case 'listGet':
+      scanExpr(e.list, flags);
+      scanExpr(e.index, flags);
+      break;
+    case 'listLen':
+      scanExpr(e.list, flags);
+      break;
     case 'str':
       flags.string = true;
       break;
@@ -83,6 +92,16 @@ function scanStmts(stmts: Stmt[], flags: { math: boolean; print: boolean; concat
         break;
       case 'return':
         if (s.value) scanExpr(s.value, flags);
+        break;
+      case 'listPush':
+        scanExpr(s.value, flags);
+        break;
+      case 'listSet':
+        scanExpr(s.index, flags);
+        scanExpr(s.value, flags);
+        break;
+      case 'forEach':
+        scanStmts(s.body, flags);
         break;
     }
   }
@@ -145,6 +164,13 @@ export abstract class Emitter {
   abstract mathExpr(fn: MathFn, args: string[], type: DataType): string;
   abstract callExpr(name: string, args: string[]): string;
   abstract lengthExpr(arg: string): string;
+  abstract listTypeName(elem: PrimitiveType): string;
+  abstract emptyListCode(elem: PrimitiveType): string;
+  abstract listGetExpr(list: string, index: string, elem: PrimitiveType): string;
+  abstract listLenExpr(list: string): string;
+  abstract listPushStmt(name: string, value: string, elem: PrimitiveType): string;
+  abstract listSetStmt(name: string, index: string, value: string, elem: PrimitiveType): string;
+  abstract forEachOpen(item: string, list: string, elem: PrimitiveType): string;
   abstract printLines(code: string, type: DataType): string[];
   abstract exprStatement(code: string): string[];
   abstract returnLine(code?: string): string;
@@ -156,6 +182,10 @@ export abstract class Emitter {
   abstract emitProgram(program: Program): string;
 
   loopPrologue(_index: string, _fn: CompiledFunc, _body: Stmt[]): string | null {
+    return null;
+  }
+
+  forEachPrologue(_item: string, _body: Stmt[]): string | null {
     return null;
   }
 
@@ -199,6 +229,12 @@ export abstract class Emitter {
           e.args.map((a) => this.coerce(a, e.type)),
           e.type
         );
+      case 'listEmpty':
+        return this.emptyListCode(e.elem);
+      case 'listGet':
+        return this.listGetExpr(this.renderExpr(e.list), this.renderExpr(e.index), e.type);
+      case 'listLen':
+        return this.listLenExpr(this.renderExpr(e.list));
       case 'unary': {
         const operand = this.renderExpr(e.expr, 7);
         const code = e.op === 'not' ? this.notExpr(operand) : `-${operand}`;
@@ -335,6 +371,27 @@ export abstract class Emitter {
           out.push(pad(level) + this.returnLine(code));
           break;
         }
+        case 'listPush': {
+          out.push(pad(level) + this.listPushStmt(s.name, this.coerce(s.value, s.elem), s.elem));
+          break;
+        }
+        case 'listSet': {
+          out.push(
+            pad(level) +
+              this.listSetStmt(s.name, this.coerce(s.index, 'int'), this.coerce(s.value, s.elem), s.elem)
+          );
+          break;
+        }
+        case 'forEach': {
+          out.push(pad(level) + this.forEachOpen(s.item, s.name, s.elem));
+          const body = this.emitStatements(s.body, fn, level + 1, vars);
+          const pro = this.forEachPrologue(s.item, s.body);
+          if (pro) body.unshift(pad(level + 1) + pro);
+          if (body.length) out.push(...body);
+          else if (this.emptyBody()) out.push(pad(level + 1) + this.emptyBody());
+          if (this.blockClose()) out.push(pad(level) + this.blockClose());
+          break;
+        }
       }
     }
     return out;
@@ -371,11 +428,13 @@ class PythonEmitter extends Emitter {
   filename = 'main.py';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     if (t === 'string') return 'str';
     if (t === 'void') return 'None';
     return t;
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -450,6 +509,27 @@ class PythonEmitter extends Emitter {
   lengthExpr(arg: string): string {
     return `len(${arg})`;
   }
+  listTypeName(elem: PrimitiveType): string {
+    return `list[${this.typeName(elem)}]`;
+  }
+  emptyListCode(_elem: PrimitiveType): string {
+    return '[]';
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}[${index}]`;
+  }
+  listLenExpr(list: string): string {
+    return `len(${list})`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.append(${value})`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[${index}] = ${value}`;
+  }
+  forEachOpen(item: string, list: string): string {
+    return `for ${item} in ${list}:`;
+  }
   printLines(code: string): string[] {
     return [`print(${code})`];
   }
@@ -516,6 +596,7 @@ class JsEmitter extends Emitter {
 
   typeName(t: DataType | 'void'): string {
     if (this.ts) {
+      if (isListType(t)) return this.listTypeName(listElem(t));
       if (t === 'int' || t === 'float') return 'number';
       if (t === 'void') return 'void';
       if (t === 'bool') return 'boolean';
@@ -524,6 +605,7 @@ class JsEmitter extends Emitter {
     return '';
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -586,6 +668,29 @@ class JsEmitter extends Emitter {
   }
   lengthExpr(arg: string): string {
     return `${arg}.length`;
+  }
+  listTypeName(elem: PrimitiveType): string {
+    if (!this.ts) return '';
+    if (elem === 'float') return 'Array<number>';
+    return `${this.typeName(elem)}[]`;
+  }
+  emptyListCode(_elem: PrimitiveType): string {
+    return '[]';
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}[${index}]`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.length`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.push(${value});`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[${index}] = ${value};`;
+  }
+  forEachOpen(item: string, list: string): string {
+    return `for (const ${item} of ${list}) {`;
   }
   printLines(code: string): string[] {
     return [`console.log(${code});`];
@@ -653,6 +758,7 @@ class CSharpEmitter extends Emitter {
   filename = 'Program.cs';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'int';
@@ -667,6 +773,7 @@ class CSharpEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -695,6 +802,27 @@ class CSharpEmitter extends Emitter {
   }
   cast(code: string, _from: DataType, to: DataType): string {
     return `(${this.typeName(to)})${code}`;
+  }
+  listTypeName(elem: PrimitiveType): string {
+    return `List<${this.typeName(elem)}>`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `new ${this.listTypeName(elem)}()`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}[${index}]`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.Count`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.Add(${value});`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[${index}] = ${value};`;
+  }
+  forEachOpen(item: string, list: string, elem: PrimitiveType): string {
+    return `foreach (${this.typeName(elem)} ${item} in ${list}) {`;
   }
   symbol(op: BinaryOp): string {
     if (op === '&&') return '&&';
@@ -762,7 +890,7 @@ class CSharpEmitter extends Emitter {
     return `static ${this.typeName(fn.returnType)} ${name || fn.name}(${params})`;
   }
   emitProgram(program: Program): string {
-    const lines: string[] = ['using System;', '', 'class Program', '{'];
+    const lines: string[] = ['using System;', 'using System.Collections.Generic;', '', 'class Program', '{'];
     for (const fn of program.functions) {
       lines.push(...this.braceFunction(fn, this.functionHeader(fn), 1));
       lines.push('');
@@ -782,6 +910,7 @@ class JavaEmitter extends Emitter {
   filename = 'Main.java';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'int';
@@ -796,6 +925,7 @@ class JavaEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -806,6 +936,33 @@ class JavaEmitter extends Emitter {
       case 'string':
         return '""';
     }
+  }
+  listTypeName(elem: PrimitiveType): string {
+    const boxed: Record<PrimitiveType, string> = {
+      int: 'Integer',
+      float: 'Double',
+      bool: 'Boolean',
+      string: 'String',
+    };
+    return `ArrayList<${boxed[elem]}>`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `new ${this.listTypeName(elem)}()`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}.get(${index})`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.size()`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.add(${value});`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}.set(${index}, ${value});`;
+  }
+  forEachOpen(item: string, list: string, elem: PrimitiveType): string {
+    return `for (${this.typeName(elem)} ${item} : ${list}) {`;
   }
   intLiteral(n: number): string {
     return String(Math.trunc(n));
@@ -889,9 +1046,7 @@ class JavaEmitter extends Emitter {
     return `static ${this.typeName(fn.returnType)} ${name || fn.name}(${params})`;
   }
   emitProgram(program: Program): string {
-    const lines: string[] = ['public class Haupt', '{'];
-    // rename class to Main (kept simple to avoid accidental keywords)
-    lines[0] = 'public class Main';
+    const lines: string[] = ['import java.util.ArrayList;', '', 'public class Main', '{'];
     for (const fn of program.functions) {
       lines.push(...this.braceFunction(fn, this.functionHeader(fn), 1));
       lines.push('');
@@ -913,6 +1068,7 @@ class CppEmitter extends Emitter {
   filename = 'main.cpp';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'int';
@@ -927,6 +1083,7 @@ class CppEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -937,6 +1094,27 @@ class CppEmitter extends Emitter {
       case 'string':
         return '""';
     }
+  }
+  listTypeName(elem: PrimitiveType): string {
+    return `std::vector<${this.typeName(elem)}>`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `${this.listTypeName(elem)}()`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}.at(${index})`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.size()`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.push_back(${value});`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}.at(${index}) = ${value};`;
+  }
+  forEachOpen(item: string, list: string, elem: PrimitiveType): string {
+    return `for (${this.typeName(elem)} ${item} : ${list}) {`;
   }
   intLiteral(n: number): string {
     return String(Math.trunc(n));
@@ -1028,7 +1206,7 @@ class CppEmitter extends Emitter {
     return `${this.typeName(fn.returnType)} ${name || fn.name}(${params})`;
   }
   emitProgram(program: Program): string {
-    const lines: string[] = ['#include <iostream>', '#include <string>', '#include <cmath>', '#include <algorithm>'];
+    const lines: string[] = ['#include <iostream>', '#include <string>', '#include <cmath>', '#include <algorithm>', '#include <vector>'];
     lines.push('');
     for (const fn of program.functions) {
       const params = fn.params.map((p) => `${this.typeName(p.type)} ${p.name}`).join(', ');
@@ -1058,6 +1236,7 @@ class GoEmitter extends Emitter {
   filename = 'main.go';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'int';
@@ -1072,6 +1251,7 @@ class GoEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -1152,6 +1332,32 @@ class GoEmitter extends Emitter {
   lengthExpr(arg: string): string {
     return `len(${arg})`;
   }
+  listTypeName(elem: PrimitiveType): string {
+    return `[]${this.typeName(elem)}`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `make(${this.listTypeName(elem)}, 0)`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}[${index}]`;
+  }
+  listLenExpr(list: string): string {
+    return `len(${list})`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name} = append(${name}, ${value})`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[${index}] = ${value}`;
+  }
+  forEachOpen(item: string, list: string): string {
+    return `for _, ${item} := range ${list} {`;
+  }
+  forEachPrologue(item: string, body: Stmt[]): string | null {
+    const reads = new Set<string>();
+    stmtReads(body, reads);
+    return reads.has(item) ? null : `_ = ${item}`;
+  }
   printLines(code: string): string[] {
     return [`fmt.Println(${code})`];
   }
@@ -1214,6 +1420,13 @@ class GoEmitter extends Emitter {
         case 'call':
           e.args.forEach(scanForGo);
           break;
+        case 'listGet':
+          scanForGo(e.list);
+          scanForGo(e.index);
+          break;
+        case 'listLen':
+          scanForGo(e.list);
+          break;
       }
     };
     const scanS = (stmts: Stmt[]) => {
@@ -1236,6 +1449,12 @@ class GoEmitter extends Emitter {
         }
         if (s.k === 'expr') scanForGo(s.value);
         if (s.k === 'return' && s.value) scanForGo(s.value);
+        if (s.k === 'listPush') scanForGo(s.value);
+        if (s.k === 'listSet') {
+          scanForGo(s.index);
+          scanForGo(s.value);
+        }
+        if (s.k === 'forEach') scanS(s.body);
       }
     };
     allStmts.forEach((f) => scanS(f.body));
@@ -1271,6 +1490,7 @@ class RustEmitter extends Emitter {
   filename = 'main.rs';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'i32';
@@ -1285,6 +1505,7 @@ class RustEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -1372,6 +1593,28 @@ class RustEmitter extends Emitter {
   lengthExpr(arg: string): string {
     return `(${arg}).len()`;
   }
+  listTypeName(elem: PrimitiveType): string {
+    return `Vec<${this.typeName(elem)}>`;
+  }
+  emptyListCode(_elem: PrimitiveType): string {
+    return 'Vec::new()';
+  }
+  listGetExpr(list: string, index: string, elem: PrimitiveType): string {
+    const read = `${list}[(${index}) as usize]`;
+    return elem === 'string' ? `${read}.clone()` : read;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.len()`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.push(${value});`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[(${index}) as usize] = ${value};`;
+  }
+  forEachOpen(item: string, list: string): string {
+    return `for ${item} in ${list}.clone() {`;
+  }
   printLines(code: string): string[] {
     return [`println!("{}", ${code});`];
   }
@@ -1419,6 +1662,7 @@ class KotlinEmitter extends Emitter {
   filename = 'Main.kt';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'Int';
@@ -1433,6 +1677,7 @@ class KotlinEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -1505,6 +1750,27 @@ class KotlinEmitter extends Emitter {
   lengthExpr(arg: string): string {
     return `${arg}.length`;
   }
+  listTypeName(elem: PrimitiveType): string {
+    return `MutableList<${this.typeName(elem)}>`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `mutableListOf<${this.typeName(elem)}>()`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}[${index}]`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.size`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.add(${value})`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[${index}] = ${value}`;
+  }
+  forEachOpen(item: string, list: string): string {
+    return `for (${item} in ${list}) {`;
+  }
   printLines(code: string): string[] {
     return [`println(${code})`];
   }
@@ -1552,6 +1818,7 @@ class DartEmitter extends Emitter {
   filename = 'main.dart';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'int';
@@ -1566,6 +1833,7 @@ class DartEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -1638,6 +1906,27 @@ class DartEmitter extends Emitter {
   lengthExpr(arg: string): string {
     return `${arg}.length`;
   }
+  listTypeName(elem: PrimitiveType): string {
+    return `List<${this.typeName(elem)}>`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `<${this.typeName(elem)}>[]`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}[${index}]`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.length`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.add(${value});`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[${index}] = ${value};`;
+  }
+  forEachOpen(item: string, list: string): string {
+    return `for (var ${item} in ${list}) {`;
+  }
   printLines(code: string): string[] {
     return [`print(${code})`];
   }
@@ -1683,6 +1972,7 @@ class SwiftEmitter extends Emitter {
   filename = 'main.swift';
 
   typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
     switch (t) {
       case 'int':
         return 'Int';
@@ -1697,6 +1987,7 @@ class SwiftEmitter extends Emitter {
     }
   }
   defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
     switch (t) {
       case 'int':
         return '0';
@@ -1768,6 +2059,27 @@ class SwiftEmitter extends Emitter {
   }
   lengthExpr(arg: string): string {
     return `${arg}.count`;
+  }
+  listTypeName(elem: PrimitiveType): string {
+    return `[${this.typeName(elem)}]`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `${this.listTypeName(elem)}()`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}[${index}]`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.count`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.append(${value})`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}[${index}] = ${value}`;
+  }
+  forEachOpen(item: string, list: string): string {
+    return `for ${item} in ${list} {`;
   }
   printLines(code: string): string[] {
     return [`print(${code})`];

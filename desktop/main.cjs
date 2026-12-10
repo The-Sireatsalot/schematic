@@ -602,6 +602,53 @@ async function runSmoke(win) {
     }
   }
 
+  let list = null;
+  if (process.env.SCHEMATIC_SMOKE_LIST === '1') {
+    list = {};
+    try {
+      await win.webContents.executeJavaScript(`(() => {
+        const button = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Graph');
+        button?.click();
+        return Boolean(button);
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const opened = await win.webContents.executeJavaScript(`(() => {
+        const button = document.querySelector('.project-button');
+        button?.click();
+        return Boolean(button);
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const picked = await win.webContents.executeJavaScript(`(() => {
+        const button = [...document.querySelectorAll('.project-menu button')].find((b) => b.textContent?.trim() === 'List Sum');
+        button?.click();
+        return Boolean(button);
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const clickedRun = await win.webContents.executeJavaScript(`(() => {
+        const button = document.querySelector('.run-button');
+        button?.click();
+        return Boolean(button);
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      list.opened = opened;
+      list.picked = picked;
+      list.clicked = clickedRun;
+      list.project = await win.webContents.executeJavaScript(`(() => document.querySelector('.project-name')?.textContent || '')()`);
+      list.lines = await win.webContents.executeJavaScript(`(() => [...document.querySelectorAll('.run-line')].map((el) => el.textContent?.trim() || ''))()`);
+      list.problems = await win.webContents.executeJavaScript(`(() => document.querySelectorAll('.problem-row').length)()`);
+      if (!opened) errors.push('project menu was not found for the list example');
+      if (!picked) errors.push('the List Sum example was not found');
+      if (!clickedRun) errors.push('the run button was not found for the list example');
+      if (JSON.stringify(list.lines) !== JSON.stringify(['13', '3', '10'])) {
+        errors.push(`list example output was ${JSON.stringify(list.lines)}`);
+      }
+      if (list.problems !== 0) errors.push('the list example shows problems');
+      if (shotPath) await capture(shotPath.replace(/\.png$/i, '.list.png'));
+    } catch (error) {
+      errors.push(`list smoke: ${String(error)}`);
+    }
+  }
+
   let update = null;
   if (process.env.SCHEMATIC_SMOKE_UPDATE_PROBE === '1') {
     update = {};
@@ -664,7 +711,7 @@ async function runSmoke(win) {
     }
   }
 
-  console.log(`SMOKE_RESULT ${JSON.stringify({ ...result, source, save, run, update, errors })}`);
+  console.log(`SMOKE_RESULT ${JSON.stringify({ ...result, source, save, run, list, update, errors })}`);
   if (errors.length) process.exitCode = 1;
   app.quit();
 }

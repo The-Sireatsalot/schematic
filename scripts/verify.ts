@@ -6,6 +6,7 @@
  * 3. A successful source apply is exactly one undo step.
  */
 import { compileProject } from '../src/compiler/compileGraph';
+import { runProgram } from '../src/compiler/interpreter';
 import { importSource, layoutNodeSize } from '../src/compiler/importProgram';
 import { EXAMPLES } from '../src/examples';
 import { layoutGraph } from '../src/layout';
@@ -136,6 +137,172 @@ if (!rich.graphs) {
       }
     }
   }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Lists                                                             */
+/* ------------------------------------------------------------------ */
+
+console.log('\nRound-trip: list fixture');
+const listSource = `def main() -> None:
+    numbers: list[int] = []
+    numbers = []
+    numbers.append(4)
+    numbers.append(7)
+    numbers.append(2)
+    total: int = 0
+    for n in numbers:
+        total = total + n
+    print(total)
+    print(len(numbers))
+    numbers[0] = 10
+    print(numbers[0])
+`;
+const listParsed = importSource(listSource, 'python');
+if (!listParsed.graphs) {
+  failures++;
+  console.log('  FAIL list fixture imports');
+  for (const issue of listParsed.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+} else {
+  const listNodes = listParsed.graphs.flatMap((g) => g.nodes.map((n) => n.type));
+  check(listNodes.includes('listPush'), 'list fixture: append becomes List Push nodes');
+  check(listNodes.includes('listGet'), 'list fixture: index read becomes a List Get node');
+  check(listNodes.includes('listSet'), 'list fixture: index write becomes a List Set node');
+  check(listNodes.includes('listLength'), 'list fixture: length becomes a List Length node');
+  check(listNodes.includes('forEach'), 'list fixture: for-each becomes a For Each node');
+  const listProject: Project = {
+    id: 'verify_list',
+    name: 'List verification',
+    targetLanguage: 'python',
+    graphs: listParsed.graphs,
+    activeGraphId: listParsed.graphs[0].id,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  for (const lang of LANGUAGE_IDS as LanguageId[]) {
+    const before = compileProject(listProject, lang);
+    const errors = before.diagnostics.filter((d) => d.severity === 'error');
+    check(errors.length === 0, `${lang}: list fixture compiles`);
+    if (errors.length) {
+      for (const d of errors) console.log(`       ${d.message}`);
+      continue;
+    }
+    const imported = importSource(before.code, lang);
+    if (!imported.graphs) {
+      check(false, `${lang}: generated list source re-imports`);
+      for (const issue of imported.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+      continue;
+    }
+    const after = compileProject(
+      { ...listProject, graphs: imported.graphs, activeGraphId: imported.graphs[0].id },
+      lang
+    );
+    check(after.code === before.code, `${lang}: list round-trip is byte-identical`);
+    check(
+      after.diagnostics.every((d) => d.severity !== 'error'),
+      `${lang}: re-imported list graph compiles`
+    );
+  }
+  const listRun = runProgram(listParsed.program!);
+  check(!listRun.error, 'list fixture: interpreter reports no error');
+  check(
+    JSON.stringify(listRun.lines) === JSON.stringify(['13', '3', '10']),
+    'list fixture: interpreter prints the sum, length and replaced item'
+  );
+}
+
+console.log('\nRound-trip: every list element type');
+const listTypesSource = `def main() -> None:
+    values: list[float] = []
+    values.append(1.5)
+    values.append(2.5)
+    x: float = 2.5
+    values.append(x)
+    print(len(values))
+    print(values[0])
+    values[1] = 4.5
+    print(values[1])
+    names: list[str] = []
+    names.append("Ada")
+    names.append("Linus")
+    for name in names:
+        print(len(name))
+    print(names[0])
+    flags: list[bool] = []
+    flags.append(True)
+    print(flags[0])
+`;
+const listTypesParsed = importSource(listTypesSource, 'python');
+if (!listTypesParsed.graphs) {
+  failures++;
+  console.log('  FAIL list type fixture imports');
+  for (const issue of listTypesParsed.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+} else {
+  const typesProject: Project = {
+    id: 'verify_list_types',
+    name: 'List type verification',
+    targetLanguage: 'python',
+    graphs: listTypesParsed.graphs,
+    activeGraphId: listTypesParsed.graphs[0].id,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  for (const lang of LANGUAGE_IDS as LanguageId[]) {
+    const before = compileProject(typesProject, lang);
+    const errors = before.diagnostics.filter((d) => d.severity === 'error');
+    check(errors.length === 0, `${lang}: float, text and bool lists compile`);
+    if (errors.length) {
+      for (const d of errors) console.log(`       ${d.message}`);
+      continue;
+    }
+    const imported = importSource(before.code, lang);
+    if (!imported.graphs) {
+      check(false, `${lang}: float, text and bool lists re-import`);
+      for (const issue of imported.issues) console.log(`       ${issue.line}:${issue.column} ${issue.message}`);
+      continue;
+    }
+    const after = compileProject(
+      { ...typesProject, graphs: imported.graphs, activeGraphId: imported.graphs[0].id },
+      lang
+    );
+    check(after.code === before.code, `${lang}: all list types round-trip byte-identical`);
+    check(
+      after.diagnostics.every((d) => d.severity !== 'error'),
+      `${lang}: re-imported list types compile`
+    );
+  }
+  const typesRun = runProgram(listTypesParsed.program!);
+  check(
+    JSON.stringify(typesRun.lines) === JSON.stringify(['3', '1.5', '4.5', '3', '5', 'Ada', 'true']),
+    'all list types: interpreter prints the right values'
+  );
+}
+
+console.log('\nUnsafe list programs are rejected');
+const unsafeListSources: Array<[string, string]> = [
+  [
+    'mutate a list while iterating it',
+    `def main() -> None:\n    xs: list[int] = []\n    xs.append(1)\n    for x in xs:\n        xs.append(x)\n`,
+  ],
+  [
+    'copy a whole list',
+    `def main() -> None:\n    a: list[int] = []\n    b: list[int] = []\n    b = a\n    print(len(b))\n`,
+  ],
+  [
+    'return a list',
+    `def make() -> list[int]:\n    xs: list[int] = []\n    return xs\n\ndef main() -> None:\n    print(len(make()))\n`,
+  ],
+  [
+    'pass a list to a function',
+    `def count(xs: list[int]) -> int:\n    return len(xs)\n\ndef main() -> None:\n    print(1)\n`,
+  ],
+];
+for (const [label, source] of unsafeListSources) {
+  const result = importSource(source, 'python');
+  check(
+    result.graphs === null && result.issues.some((i) => i.severity === 'error'),
+    `${label}: rejected with a clear error`
+  );
 }
 
 /* ------------------------------------------------------------------ */

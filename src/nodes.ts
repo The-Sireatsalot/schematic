@@ -11,6 +11,8 @@ import type {
   Pin,
   PinType,
 } from './types';
+import type { PrimitiveType } from './types';
+import { isListType, listElem, makeListType } from './types';
 import { canConnect } from './compiler/ir';
 
 export type NodeCategory = 'Events' | 'Flow Control' | 'Variables' | 'Data' | 'Functions';
@@ -135,6 +137,60 @@ export const NODE_DEFS: Record<NodeType, NodeDefinition> = {
     defaults: {},
     inPalette: true,
   },
+  newList: {
+    type: 'newList',
+    label: 'New List',
+    category: 'Data',
+    description: 'An empty list of one element type.',
+    icon: 'List',
+    defaults: { elemType: 'int' },
+    inPalette: true,
+  },
+  listGet: {
+    type: 'listGet',
+    label: 'List Get',
+    category: 'Data',
+    description: 'Read one item from a list by index. Index 0 is the first item.',
+    icon: 'ListChecks',
+    defaults: {},
+    inPalette: true,
+  },
+  listLength: {
+    type: 'listLength',
+    label: 'List Length',
+    category: 'Data',
+    description: 'The number of items in a list.',
+    icon: 'Ruler',
+    defaults: {},
+    inPalette: true,
+  },
+  listPush: {
+    type: 'listPush',
+    label: 'List Push',
+    category: 'Flow Control',
+    description: 'Append one item to the end of a list variable.',
+    icon: 'ListPlus',
+    defaults: { variableId: '' },
+    inPalette: true,
+  },
+  listSet: {
+    type: 'listSet',
+    label: 'List Set',
+    category: 'Flow Control',
+    description: 'Replace one item in a list variable by index.',
+    icon: 'ListChecks',
+    defaults: { variableId: '' },
+    inPalette: true,
+  },
+  forEach: {
+    type: 'forEach',
+    label: 'For Each',
+    category: 'Flow Control',
+    description: 'Run a chain once for each item in a list.',
+    icon: 'ListOrdered',
+    defaults: { itemName: 'item' },
+    inPalette: true,
+  },
   setVar: {
     type: 'setVar',
     label: 'Set Variable',
@@ -174,8 +230,8 @@ export const NODE_DEFS: Record<NodeType, NodeDefinition> = {
 };
 
 export const PALETTE_GROUPS: Array<{ category: NodeCategory; types: NodeType[] }> = [
-  { category: 'Flow Control', types: ['branch', 'sequence', 'forLoop', 'whileLoop', 'print'] },
-  { category: 'Data', types: ['literal', 'binary', 'unary', 'math', 'stringLength'] },
+  { category: 'Flow Control', types: ['branch', 'sequence', 'forLoop', 'whileLoop', 'forEach', 'listPush', 'listSet', 'print'] },
+  { category: 'Data', types: ['literal', 'binary', 'unary', 'math', 'stringLength', 'newList', 'listGet', 'listLength'] },
   { category: 'Variables', types: ['setVar', 'getVar'] },
   { category: 'Functions', types: ['call', 'return'] },
 ];
@@ -188,7 +244,18 @@ export const PIN_COLORS: Record<string, string> = {
   float: '#a6c74a',
   bool: '#7a2424',
   string: '#cf54ad',
+  'list<int>': '#2f8f7d',
+  'list<float>': '#8ba63a',
+  'list<bool>': '#9a4a4a',
+  'list<string>': '#b04c98',
   any: '#c7ccd4',
+};
+
+export const LIST_ELEM_LABELS: Record<PrimitiveType, string> = {
+  int: 'Integer',
+  float: 'Float',
+  bool: 'Boolean',
+  string: 'Text',
 };
 
 export const MATH_FN_LABELS: Record<MathFn, string> = {
@@ -336,6 +403,54 @@ export function getNodePins(
         inputs: [{ id: 'value', label: 'String', kind: 'data', type: 'string' }],
         outputs: [{ id: 'out', label: 'Length', kind: 'data', type: 'int' }],
       };
+    case 'newList': {
+      const elem = (params.elemType as PrimitiveType) || 'int';
+      return { inputs: [], outputs: [{ id: 'out', label: 'List', kind: 'data', type: makeListType(elem) }] };
+    }
+    case 'listGet':
+      return {
+        inputs: [
+          { id: 'list', label: 'List', kind: 'data', type: 'any' },
+          { id: 'index', label: 'Index', kind: 'data', type: 'int' },
+        ],
+        outputs: [{ id: 'out', label: 'Item', kind: 'data', type: 'any' }],
+      };
+    case 'listLength':
+      return {
+        inputs: [{ id: 'list', label: 'List', kind: 'data', type: 'any' }],
+        outputs: [{ id: 'out', label: 'Length', kind: 'data', type: 'int' }],
+      };
+    case 'listPush': {
+      const v = getVariable(graph, params.variableId);
+      const elem = v && isListType(v.type) ? listElem(v.type) : 'any';
+      return {
+        inputs: [execIn, { id: 'value', label: 'Value', kind: 'data', type: elem }],
+        outputs: [execOut],
+      };
+    }
+    case 'listSet': {
+      const v = getVariable(graph, params.variableId);
+      const elem = v && isListType(v.type) ? listElem(v.type) : 'any';
+      return {
+        inputs: [
+          execIn,
+          { id: 'index', label: 'Index', kind: 'data', type: 'int' },
+          { id: 'value', label: 'Value', kind: 'data', type: elem },
+        ],
+        outputs: [execOut],
+      };
+    }
+    case 'forEach': {
+      const itemName = typeof params.itemName === 'string' && params.itemName ? params.itemName : 'item';
+      return {
+        inputs: [execIn, { id: 'list', label: 'List', kind: 'data', type: 'any' }],
+        outputs: [
+          { id: 'body', label: 'Body', kind: 'exec' },
+          { id: 'completed', label: 'Completed', kind: 'exec' },
+          { id: 'item', label: itemName, kind: 'data', type: 'any' },
+        ],
+      };
+    }
     case 'setVar': {
       const v = getVariable(graph, params.variableId);
       return {
@@ -439,6 +554,24 @@ export function getNodeTitle(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[
       return MATH_FN_LABELS[(p.fn as MathFn) || 'abs'];
     case 'stringLength':
       return 'String Length';
+    case 'newList': {
+      const elem = (p.elemType as string) || 'int';
+      return `New List · ${elem}`;
+    }
+    case 'listGet':
+      return 'List Get';
+    case 'listLength':
+      return 'List Length';
+    case 'listPush': {
+      const v = getVariable(graph, p.variableId);
+      return v ? `Push ${v.name}` : 'List Push';
+    }
+    case 'listSet': {
+      const v = getVariable(graph, p.variableId);
+      return v ? `Set ${v.name}[i]` : 'List Set';
+    }
+    case 'forEach':
+      return 'For Each';
     case 'setVar': {
       const v = getVariable(graph, p.variableId);
       return v ? `Set ${v.name}` : 'Set Variable';
@@ -472,6 +605,8 @@ export function nodeTone(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[]): 
     case 'print':
     case 'setVar':
     case 'return':
+    case 'listPush':
+    case 'listSet':
       return 'impure';
     case 'getVar':
     case 'literal':
@@ -479,7 +614,12 @@ export function nodeTone(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[]): 
     case 'unary':
     case 'math':
     case 'stringLength':
+    case 'newList':
+    case 'listGet':
+    case 'listLength':
       return 'pure';
+    case 'forEach':
+      return 'flow';
     case 'call': {
       const fn = getFunction(graphs, node.data.params.functionId);
       return fn && fn.returnType !== 'void' ? 'pure' : 'impure';

@@ -18,6 +18,10 @@ const TYPE_SHORT: Record<DataType, string> = {
   float: 'float',
   bool: 'bool',
   string: 'string',
+  'list<int>': 'int[]',
+  'list<float>': 'float[]',
+  'list<bool>': 'bool[]',
+  'list<string>': 'text[]',
 };
 
 function PaletteItem({ type }: { type: NodeType }) {

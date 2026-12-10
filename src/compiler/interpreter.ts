@@ -1,4 +1,5 @@
 import type { DataType } from '../types';
+import { isListType } from '../types';
 import type { CompiledFunc, Expr, Program, Stmt } from './ir';
 import { typeOf } from './ir';
 
@@ -9,7 +10,7 @@ export interface RunResult {
   finished: boolean;
 }
 
-type Value = number | string | boolean;
+type Value = number | string | boolean | Value[];
 
 const MAX_STEPS = 200_000;
 const MAX_LINES = 5_000;
@@ -18,6 +19,7 @@ const MAX_DEPTH = 64;
 class RuntimeError extends Error {}
 
 function defaultFor(type: DataType): Value {
+  if (isListType(type)) return [];
   switch (type) {
     case 'int':
     case 'float':
@@ -31,11 +33,13 @@ function defaultFor(type: DataType): Value {
 
 function text(value: Value): string {
   if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (Array.isArray(value)) return value.map((v) => text(v)).join(', ');
   return String(value);
 }
 
 function display(value: Value, type: DataType): string {
   if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (Array.isArray(value)) return `[${value.map((v) => text(v)).join(', ')}]`;
   if (typeof value === 'number' && type === 'float' && Number.isInteger(value)) return value.toFixed(1);
   return String(value);
 }
@@ -95,6 +99,22 @@ export function runProgram(program: Program): RunResult {
         return scope.get(expr.name) ?? defaultFor(expr.type);
       case 'len':
         return text(evalExpr(expr.arg, scope, depth)).length;
+      case 'listEmpty':
+        return [];
+      case 'listLen': {
+        const list = evalExpr(expr.list, scope, depth);
+        if (!Array.isArray(list)) throw new RuntimeError('List Length needs a list.');
+        return list.length;
+      }
+      case 'listGet': {
+        const list = evalExpr(expr.list, scope, depth);
+        if (!Array.isArray(list)) throw new RuntimeError('List Get needs a list.');
+        const index = Math.trunc(number(evalExpr(expr.index, scope, depth)));
+        if (index < 0 || index >= list.length) {
+          throw new RuntimeError(`List index ${index} is out of range (length ${list.length}).`);
+        }
+        return list[index];
+      }
       case 'unary': {
         const value = evalExpr(expr.expr, scope, depth);
         return expr.op === 'not' ? !value : -number(value);
@@ -212,6 +232,36 @@ export function runProgram(program: Program): RunResult {
             const result = exec(stmt.body, scope, depth);
             if (result.returned) return result;
           }
+          break;
+        }
+        case 'listPush': {
+          const list = scope.get(stmt.name);
+          if (!Array.isArray(list)) throw new RuntimeError(`"${stmt.name}" is not a list.`);
+          list.push(evalExpr(stmt.value, scope, depth));
+          break;
+        }
+        case 'listSet': {
+          const list = scope.get(stmt.name);
+          if (!Array.isArray(list)) throw new RuntimeError(`"${stmt.name}" is not a list.`);
+          const index = Math.trunc(number(evalExpr(stmt.index, scope, depth)));
+          if (index < 0 || index >= list.length) {
+            throw new RuntimeError(`List index ${index} is out of range (length ${list.length}).`);
+          }
+          list[index] = evalExpr(stmt.value, scope, depth);
+          break;
+        }
+        case 'forEach': {
+          const listValue = scope.get(stmt.name);
+          if (!Array.isArray(listValue)) throw new RuntimeError(`"${stmt.name}" is not a list.`);
+          const previous = scope.has(stmt.item) ? scope.get(stmt.item) : undefined;
+          for (const item of [...listValue]) {
+            tick();
+            scope.set(stmt.item, item);
+            const result = exec(stmt.body, scope, depth);
+            if (result.returned) return result;
+          }
+          if (previous === undefined) scope.delete(stmt.item);
+          else scope.set(stmt.item, previous);
           break;
         }
         case 'return':

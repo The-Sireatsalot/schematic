@@ -1,6 +1,23 @@
-export type DataType = 'int' | 'float' | 'bool' | 'string';
+export type PrimitiveType = 'int' | 'float' | 'bool' | 'string';
+export type ListType = `list<${PrimitiveType}>`;
+export type DataType = PrimitiveType | ListType;
 export type PinType = DataType | 'any';
 export type ValueType = DataType | 'void';
+
+export const PRIMITIVE_TYPES: PrimitiveType[] = ['int', 'float', 'bool', 'string'];
+export const LIST_TYPES: ListType[] = ['list<int>', 'list<float>', 'list<bool>', 'list<string>'];
+
+export function isListType(t: string): t is ListType {
+  return t.startsWith('list<');
+}
+
+export function listElem(t: ListType): PrimitiveType {
+  return t.slice(5, -1) as PrimitiveType;
+}
+
+export function makeListType(elem: PrimitiveType): ListType {
+  return `list<${elem}>`;
+}
 
 export type LanguageId =
   | 'python'
@@ -129,6 +146,12 @@ export type NodeType =
   | 'unary'
   | 'math'
   | 'stringLength'
+  | 'newList'
+  | 'listGet'
+  | 'listLength'
+  | 'listPush'
+  | 'listSet'
+  | 'forEach'
   | 'setVar'
   | 'getVar'
   | 'call'

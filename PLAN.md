@@ -9,7 +9,7 @@
 
 Each phase ships on its own. You can stop after any phase.
 
-**Status:** phases 1, 2, 3 and 5 are built and verified. Phase 4 (lists) is next.
+**Status:** all five phases are built and verified, including full two-way list support in all 11 languages.
 
 ---
 

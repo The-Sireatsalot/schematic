@@ -1,4 +1,5 @@
-import type { BinaryOp, MathFn, PinType, DataType } from '../types';
+import type { BinaryOp, MathFn, PinType, DataType, ListType, PrimitiveType } from '../types';
+import { isListType, listElem } from '../types';
 
 export type Expr =
   | { k: 'int'; value: number }
@@ -10,7 +11,10 @@ export type Expr =
   | { k: 'unary'; op: 'not' | 'neg'; expr: Expr; type: DataType }
   | { k: 'math'; fn: MathFn; args: Expr[]; type: DataType }
   | { k: 'len'; arg: Expr }
-  | { k: 'call'; name: string; args: Expr[]; argTypes?: DataType[]; type: DataType };
+  | { k: 'call'; name: string; args: Expr[]; argTypes?: DataType[]; type: DataType }
+  | { k: 'listEmpty'; elem: PrimitiveType; type: ListType }
+  | { k: 'listGet'; list: Expr; index: Expr; type: PrimitiveType }
+  | { k: 'listLen'; list: Expr };
 
 export type Stmt =
   | { k: 'set'; name: string; value: Expr }
@@ -19,7 +23,10 @@ export type Stmt =
   | { k: 'while'; cond: Expr; body: Stmt[] }
   | { k: 'print'; value: Expr }
   | { k: 'expr'; value: Expr }
-  | { k: 'return'; value?: Expr };
+  | { k: 'return'; value?: Expr }
+  | { k: 'listPush'; name: string; elem: PrimitiveType; value: Expr }
+  | { k: 'listSet'; name: string; elem: PrimitiveType; index: Expr; value: Expr }
+  | { k: 'forEach'; name: string; item: string; elem: PrimitiveType; body: Stmt[] };
 
 export interface LocalVar {
   name: string;
@@ -64,10 +71,19 @@ export function typeOf(e: Expr): DataType {
       return e.type;
     case 'len':
       return 'int';
+    case 'listEmpty':
+      return e.type;
+    case 'listGet':
+      return e.type;
+    case 'listLen':
+      return 'int';
   }
 }
 
 export function defaultValue(type: DataType): Expr {
+  if (isListType(type)) {
+    return { k: 'listEmpty', elem: listElem(type), type };
+  }
   switch (type) {
     case 'int':
       return { k: 'int', value: 0 };
@@ -81,6 +97,7 @@ export function defaultValue(type: DataType): Expr {
 }
 
 export function defaultCode(type: DataType): string {
+  if (isListType(type)) return '[]';
   switch (type) {
     case 'int':
       return '0';
@@ -100,6 +117,7 @@ export function isNumeric(type: DataType): boolean {
 export function canConnect(from: PinType | undefined, to: PinType | undefined): boolean {
   if (!from || !to) return false;
   if (to === 'any' || from === 'any') return true;
+  if (isListType(from) || isListType(to)) return from === to;
   return from === to || (from === 'int' && to === 'float');
 }
 
@@ -113,8 +131,9 @@ export function buildBinary(op: BinaryOp, left: Expr, right: Expr): BuiltExpr {
   const rt = typeOf(right);
   const errors: string[] = [];
   const numeric = (t: DataType) => t === 'int' || t === 'float';
+  const listOperand = isListType(lt) || isListType(rt);
 
-  if (op === '+' && (lt === 'string' || rt === 'string')) {
+  if (op === '+' && !listOperand && (lt === 'string' || rt === 'string')) {
     return { expr: { k: 'binary', op, left, right, type: 'string' }, errors };
   }
 
@@ -125,9 +144,10 @@ export function buildBinary(op: BinaryOp, left: Expr, right: Expr): BuiltExpr {
 
   if (op === '==' || op === '!=') {
     const compatible =
-      (numeric(lt) && numeric(rt)) ||
-      (lt === 'string' && rt === 'string') ||
-      (lt === 'bool' && rt === 'bool');
+      !listOperand &&
+      ((numeric(lt) && numeric(rt)) ||
+        (lt === 'string' && rt === 'string') ||
+        (lt === 'bool' && rt === 'bool'));
     if (!compatible) errors.push(`Cannot compare ${lt} with ${rt}.`);
     return { expr: { k: 'binary', op, left, right, type: 'bool' }, errors };
   }
@@ -191,6 +211,13 @@ export function walkExpr(e: Expr, visit: (e: Expr) => void): void {
     case 'call':
       e.args.forEach((a) => walkExpr(a, visit));
       break;
+    case 'listGet':
+      walkExpr(e.list, visit);
+      walkExpr(e.index, visit);
+      break;
+    case 'listLen':
+      walkExpr(e.list, visit);
+      break;
     default:
       break;
   }
@@ -209,6 +236,9 @@ export function walkStmts(stmts: Stmt[], visit: (s: Stmt) => void): void {
         walkStmts(s.body, visit);
         break;
       case 'while':
+        walkStmts(s.body, visit);
+        break;
+      case 'forEach':
         walkStmts(s.body, visit);
         break;
       default:
@@ -245,6 +275,18 @@ export function stmtReads(stmts: Stmt[], names: Set<string>): void {
         break;
       case 'return':
         if (s.value) exprReads(s.value, names);
+        break;
+      case 'listPush':
+        names.add(s.name);
+        exprReads(s.value, names);
+        break;
+      case 'listSet':
+        names.add(s.name);
+        exprReads(s.index, names);
+        exprReads(s.value, names);
+        break;
+      case 'forEach':
+        names.add(s.name);
         break;
     }
   });

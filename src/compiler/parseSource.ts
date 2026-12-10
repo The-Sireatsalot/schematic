@@ -1,4 +1,5 @@
-import type { LanguageId } from '../types';
+import type { LanguageId, ListType, PrimitiveType } from '../types';
+import { isListType, listElem } from '../types';
 import type { RawExpr, RawFunc, RawParam, RawStmt, RawType, SourceIssue } from './exprParser';
 import { parseExpressionText, rawTypeFromText } from './exprParser';
 
@@ -482,6 +483,45 @@ function parseExpr(text: string, lang: LanguageId, line: number, issues: SourceI
   return res.expr;
 }
 
+/** Reads the empty-list forms that the emitters produce for each language. */
+function emptyListExpr(text: string, declared: RawType | undefined, lang: LanguageId, line: number): RawExpr | null {
+  const t = stripTrailingSemicolon(text).trim();
+  const declaredElem: PrimitiveType | null =
+    declared && isListType(declared) ? listElem(declared) : null;
+  const make = (elemText: string | null): RawExpr => {
+    const parsed = elemText ? rawTypeFromText(elemText, lang) : 'unknown';
+    const elem: RawType = parsed === 'int' || parsed === 'float' || parsed === 'bool' || parsed === 'string' ? parsed : declaredElem ?? 'unknown';
+    return { k: 'listEmpty', elem, line };
+  };
+  if (t === '[]') return make(null);
+  let m = t.match(/^new\s+(?:List|ArrayList)\s*<(.+)>\s*\(\s*\)$/);
+  if (m) return make(m[1] === '' ? null : m[1]);
+  m = t.match(/^(?:std::)?vector\s*<(.+)>\s*(?:\{\s*\}|\(\s*\))$/);
+  if (m) return make(m[1]);
+  m = t.match(/^\[\](.+)\s*\{\s*\}$/);
+  if (m) return make(m[1]);
+  m = t.match(/^make\(\[\](.+),\s*0\)$/);
+  if (m) return make(m[1]);
+  if (t === 'Vec::new()') return make(null);
+  m = t.match(/^mutableListOf\s*<(.+)>\s*\(\s*\)$/);
+  if (m) return make(m[1]);
+  m = t.match(/^<(.+)>\[\s*\]$/);
+  if (m) return make(m[1]);
+  m = t.match(/^\[(.+)\]\s*\(\s*\)$/);
+  if (m) return make(m[1]);
+  return null;
+}
+
+function parseInitExpr(
+  text: string,
+  declared: RawType | undefined,
+  lang: LanguageId,
+  line: number,
+  issues: SourceIssue[]
+): RawExpr | null {
+  return emptyListExpr(text, declared, lang, line) ?? parseExpr(text, lang, line, issues);
+}
+
 function parenContent(text: string): string | null {
   const masked = codeMask(text);
   const start = masked.indexOf('(');
@@ -589,6 +629,27 @@ function parseBraceStatements(lines: LineInfo[], ctx: BraceCtx): RawStmt[] {
       i = close.close.line + 1;
       continue;
     }
+    if (/^foreach\b/.test(trim) || /^for\b/.test(trim)) {
+      const each = parseForEachHeader(trim, ctx.lang, line.num, ctx.issues);
+      if (each) {
+        const open = findOpen(lines, i);
+        const close = open ? findClose(lines, open) : null;
+        if (!open || !close) {
+          ctx.issues.push({ message: 'Could not find the body of this loop.', line: line.num, column: line.indent + 1, severity: 'error' });
+          i++;
+          continue;
+        }
+        out.push({
+          k: 'forEach',
+          line: line.num,
+          name: each.item,
+          expr: each.list,
+          body: parseBraceStatements(close.body, ctx),
+        });
+        i = close.close.line + 1;
+        continue;
+      }
+    }
     if (ctx.lang === 'go' && /^for\b/.test(trim)) {
       const header = trim.replace(/\{\s*$/, '').trim().slice(3).trim();
       if (!header.includes(';') && !header.includes(':=')) {
@@ -693,6 +754,78 @@ function parseBraceStatements(lines: LineInfo[], ctx: BraceCtx): RawStmt[] {
     i++;
   }
   return out;
+}
+
+function parseForEachHeader(
+  header: string,
+  lang: LanguageId,
+  line: number,
+  issues: SourceIssue[]
+): { item: string; list: RawExpr } | null {
+  const text = header.replace(/\{\s*$/, '').trim();
+  let item = '';
+  let listText = '';
+  if (lang === 'javascript' || lang === 'typescript') {
+    const m = text.match(/^for\s*\(\s*(?:const|let|var)\s+([A-Za-z_]\w*)\s+of\s+(.+)\)$/);
+    if (m) {
+      item = m[1];
+      listText = m[2];
+    }
+  } else if (lang === 'csharp') {
+    const m = text.match(/^foreach\s*\(\s*[A-Za-z_][\w<>\[\]]*\s+([A-Za-z_]\w*)\s+in\s+(.+)\)$/);
+    if (m) {
+      item = m[1];
+      listText = m[2];
+    }
+  } else if (lang === 'java' || lang === 'cpp') {
+    const inner = parenContent(text);
+    if (inner) {
+      const m = inner.match(/^[A-Za-z_][\w:<>\[\]]*\s+([A-Za-z_]\w*)\s*:\s*(.+)$/);
+      if (m) {
+        item = m[1];
+        listText = m[2];
+      }
+    }
+  } else if (lang === 'go') {
+    const m = text.match(/^for\s+_\s*,\s*([A-Za-z_]\w*)\s*:=\s*range\s+(.+)$/);
+    if (m) {
+      item = m[1];
+      listText = m[2];
+    }
+  } else if (lang === 'rust') {
+    const m = text.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+)$/);
+    if (m && !m[2].includes('..') && !m[2].includes('.step_by(')) {
+      item = m[1];
+      listText = m[2].replace(/\.clone\(\s*\)$/, '').trim();
+    }
+  } else if (lang === 'kotlin') {
+    const inner = parenContent(text);
+    if (inner) {
+      const m = inner.match(/^([A-Za-z_]\w*)\s+in\s+(.+)$/);
+      if (m && !m[2].includes(' until ') && !m[2].includes(' step ') && !m[2].includes('..')) {
+        item = m[1];
+        listText = m[2];
+      }
+    }
+  } else if (lang === 'dart') {
+    const inner = parenContent(text);
+    if (inner) {
+      const m = inner.match(/^(?:var|final|int|double|bool|String|dynamic|List<[^>]+>)\s+([A-Za-z_]\w*)\s+in\s+(.+)$/);
+      if (m) {
+        item = m[1];
+        listText = m[2];
+      }
+    }
+  } else if (lang === 'swift') {
+    const m = text.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+)$/);
+    if (m && !m[2].startsWith('stride(') && !m[2].includes('..<') && !m[2].includes('...')) {
+      item = m[1];
+      listText = m[2];
+    }
+  }
+  if (!item || !listText) return null;
+  const list = parseExpr(listText, lang, line, issues);
+  return list ? { item, list } : null;
 }
 
 function parseForHeader(
@@ -848,7 +981,7 @@ function parseDeclLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | 
     const m = stripped.match(/^(?:let|const|var)\s+([A-Za-z_]\w*)\s*(?::\s*([^=]+?))?\s*(?:=\s*(.+))?$/);
     if (!m) return null;
     const type = m[2] ? rawTypeFromText(m[2], lang) : 'unknown';
-    const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
+    const init = m[3] ? parseInitExpr(m[3], type, lang, lineNum, ctx.issues) : undefined;
     return { k: 'decl', line: lineNum, name: m[1], type, init: init ?? undefined };
   }
   if (lang === 'go') {
@@ -862,45 +995,77 @@ function parseDeclLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | 
       const init = parseExpr(untyped[2], lang, lineNum, ctx.issues);
       return { k: 'decl', line: lineNum, name: untyped[1], type: 'unknown', init: init ?? undefined };
     }
-    const m = stripped.match(/^var\s+([A-Za-z_]\w*)\s+([A-Za-z_][\w\[\]]*)\s*(?:=\s*(.+))?$/);
+    const m = stripped.match(/^var\s+([A-Za-z_]\w*)\s+([\[\]A-Za-z_][\w\[\]]*)\s*(?:=\s*(.+))?$/);
     if (!m) return null;
-    const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
-    return { k: 'decl', line: lineNum, name: m[1], type: rawTypeFromText(m[2], lang), init: init ?? undefined };
+    const type = rawTypeFromText(m[2], lang);
+    const init = m[3] ? parseInitExpr(m[3], type, lang, lineNum, ctx.issues) : undefined;
+    return { k: 'decl', line: lineNum, name: m[1], type, init: init ?? undefined };
   }
   if (lang === 'rust') {
     const m = stripped.match(/^let\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::\s*([^=]+?))?\s*(?:=\s*(.+))?$/);
     if (!m) return null;
-    const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
-    return { k: 'decl', line: lineNum, name: m[1], type: m[2] ? rawTypeFromText(m[2], lang) : 'unknown', init: init ?? undefined };
+    const type = m[2] ? rawTypeFromText(m[2], lang) : 'unknown';
+    const init = m[3] ? parseInitExpr(m[3], type, lang, lineNum, ctx.issues) : undefined;
+    return { k: 'decl', line: lineNum, name: m[1], type, init: init ?? undefined };
   }
   if (lang === 'kotlin' || lang === 'swift') {
     const m = stripped.match(/^(?:var|val|let)\s+([A-Za-z_]\w*)\s*(?::\s*([^=]+?))?\s*(?:=\s*(.+))?$/);
     if (!m) return null;
-    const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
-    return { k: 'decl', line: lineNum, name: m[1], type: m[2] ? rawTypeFromText(m[2], lang) : 'unknown', init: init ?? undefined };
+    const type = m[2] ? rawTypeFromText(m[2], lang) : 'unknown';
+    const init = m[3] ? parseInitExpr(m[3], type, lang, lineNum, ctx.issues) : undefined;
+    return { k: 'decl', line: lineNum, name: m[1], type, init: init ?? undefined };
   }
   if (lang === 'dart') {
     const m = stripped.match(/^(?:var|final|const)\s+([A-Za-z_]\w*)\s*(?::\s*([^=]+?))?\s*(?:=\s*(.+))?$/);
     if (m) {
-      const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
-      return { k: 'decl', line: lineNum, name: m[1], type: m[2] ? rawTypeFromText(m[2], lang) : 'unknown', init: init ?? undefined };
+      const type = m[2] ? rawTypeFromText(m[2], lang) : 'unknown';
+      const init = m[3] ? parseInitExpr(m[3], type, lang, lineNum, ctx.issues) : undefined;
+      return { k: 'decl', line: lineNum, name: m[1], type, init: init ?? undefined };
     }
   }
   if (lang === 'csharp' || lang === 'java' || lang === 'cpp' || lang === 'dart') {
     const m = stripped.match(/^([A-Za-z_][\w:.<>\[\]]*)\s+([A-Za-z_]\w*)\s*(?:=\s*(.+))?$/);
     if (!m) return null;
     if (!isTypeStart(m[1], lang)) return null;
-    const init = m[3] ? parseExpr(m[3], lang, lineNum, ctx.issues) : undefined;
-    return { k: 'decl', line: lineNum, name: m[2], type: rawTypeFromText(m[1], lang), init: init ?? undefined };
+    const type = rawTypeFromText(m[1], lang);
+    const init = m[3] ? parseInitExpr(m[3], type, lang, lineNum, ctx.issues) : undefined;
+    return { k: 'decl', line: lineNum, name: m[2], type, init: init ?? undefined };
   }
   return null;
 }
 
 function parseAssignLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | null {
   const stripped = stripTrailingSemicolon(trim);
+  const indexM = stripped.match(/^([A-Za-z_]\w*)\s*\[([^\]]+)\]\s*=\s*(.+)$/);
+  if (indexM) {
+    const at = parseExpr(indexM[2].replace(/\s+as\s+usize$/, ''), ctx.lang, lineNum, ctx.issues);
+    const expr = parseExpr(indexM[3], ctx.lang, lineNum, ctx.issues);
+    return at && expr
+      ? { k: 'indexAssign', line: lineNum, name: indexM[1], at, expr }
+      : null;
+  }
+  const atM = stripped.match(/^([A-Za-z_]\w*)\.at\((.*)\)\s*=\s*(.+)$/);
+  if (atM) {
+    const at = parseExpr(atM[2], ctx.lang, lineNum, ctx.issues);
+    const expr = parseExpr(atM[3], ctx.lang, lineNum, ctx.issues);
+    return at && expr
+      ? { k: 'indexAssign', line: lineNum, name: atM[1], at, expr }
+      : null;
+  }
+  const setM = stripped.match(/^([A-Za-z_]\w*)\.set\((.*)\)$/);
+  if (setM) {
+    const args = splitTopLevel(setM[2], ',').map((a) => a.trim());
+    if (args.length === 2) {
+      const at = parseExpr(args[0], ctx.lang, lineNum, ctx.issues);
+      const expr = parseExpr(args[1], ctx.lang, lineNum, ctx.issues);
+      return at && expr
+        ? { k: 'indexAssign', line: lineNum, name: setM[1], at, expr }
+        : null;
+    }
+  }
   const m = stripped.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
   if (m) {
-    const expr = parseExpr(m[2], ctx.lang, lineNum, ctx.issues);
+    const expr = parseInitExpr(m[2], undefined, ctx.lang, lineNum, ctx.issues);
     return expr ? { k: 'assign', line: lineNum, name: m[1], expr } : null;
   }
   const compound = stripped.match(/^([A-Za-z_]\w*)\s*([+\-*/])=\s*(.+)$/);
@@ -1116,6 +1281,13 @@ function parsePyStatement(
   if (/^for\b/.test(trim) && /:\s*$/.test(trim)) {
     const m = trim.match(/^for\s+([A-Za-z_]\w*)\s+in\s+range\s*\((.*)\)\s*:\s*$/);
     if (!m) {
+      const each = trim.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+):\s*$/);
+      if (each) {
+        const list = parseExpr(each[2], ctx.lang, line.num, ctx.issues);
+        const body = parsePySuite(lines, index + 1, end, indent, ctx);
+        if (!list) return { stmt: null, next: body.next };
+        return { stmt: { k: 'forEach', line: line.num, name: each[1], expr: list, body: body.stmts }, next: body.next };
+      }
       ctx.issues.push({ message: 'Unsupported Python for-loop form.', line: line.num, column: indent + 1, severity: 'error' });
       return { stmt: null, next: index + 1 };
     }
@@ -1160,8 +1332,18 @@ function parsePyStatement(
   }
   const decl = trim.match(/^([A-Za-z_]\w*)\s*:\s*([^=]+?)\s*(?:=\s*(.+))?$/);
   if (decl) {
-    const init = decl[3] ? parseExpr(decl[3], ctx.lang, line.num, ctx.issues) : undefined;
-    return { stmt: { k: 'decl', line: line.num, name: decl[1], type: rawTypeFromText(decl[2], ctx.lang), init: init ?? undefined }, next: index + 1 };
+    const type = rawTypeFromText(decl[2], ctx.lang);
+    const init = decl[3] ? parseInitExpr(decl[3], type, ctx.lang, line.num, ctx.issues) : undefined;
+    return { stmt: { k: 'decl', line: line.num, name: decl[1], type, init: init ?? undefined }, next: index + 1 };
+  }
+  const indexAssign = trim.match(/^([A-Za-z_]\w*)\[([^\]]+)\]\s*=\s*(.+)$/);
+  if (indexAssign) {
+    const at = parseExpr(indexAssign[2], ctx.lang, line.num, ctx.issues);
+    const expr = parseExpr(indexAssign[3], ctx.lang, line.num, ctx.issues);
+    return {
+      stmt: at && expr ? { k: 'indexAssign', line: line.num, name: indexAssign[1], at, expr } : null,
+      next: index + 1,
+    };
   }
   const assign = trim.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
   if (assign) {

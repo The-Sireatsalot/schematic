@@ -1,4 +1,5 @@
-import type { DataType, GraphDoc, GraphEdge, GraphNode, LanguageId, ValueType } from '../types';
+import type { DataType, GraphDoc, GraphEdge, GraphNode, LanguageId, ListType, PrimitiveType, ValueType } from '../types';
+import { isListType, listElem, makeListType } from '../types';
 import type { CompiledFunc, Expr, LocalVar, Program, Stmt } from './ir';
 import { buildBinary, buildCall, buildMath, buildUnary, defaultValue, typeOf } from './ir';
 import type { RawExpr, RawFunc, RawStmt, RawType, SourceIssue } from './exprParser';
@@ -135,7 +136,7 @@ function mathCallOf(raw: RawExpr): CallInfo | null {
 }
 
 function rawMemberLength(raw: RawExpr): RawExpr | null {
-  if (raw.k === 'member' && ['length', 'Length', 'len', 'count'].includes(raw.name)) return raw.object;
+  if (raw.k === 'member' && ['length', 'Length', 'len', 'count', 'Count', 'size'].includes(raw.name)) return raw.object;
   if (raw.k === 'call') {
     if (raw.callee.k === 'name' && raw.callee.name === 'len' && raw.args.length === 1) return raw.args[0];
     if (
@@ -199,7 +200,19 @@ function typeFromRawValue(raw: RawExpr, env: Map<string, DataType>, signatures: 
       return raw.op === 'not' ? 'bool' : typeFromRawValue(raw.expr, env, signatures);
     case 'member':
       return rawMemberLength(raw) ? 'int' : 'unknown';
+    case 'index': {
+      const obj = typeFromRawValue(raw.object, env, signatures);
+      return isListType(obj) ? listElem(obj) : 'unknown';
+    }
+    case 'listEmpty':
+      return raw.elem === 'int' || raw.elem === 'float' || raw.elem === 'bool' || raw.elem === 'string'
+        ? makeListType(raw.elem)
+        : 'unknown';
     case 'call': {
+      if (raw.callee.k === 'member' && raw.callee.name === 'get' && raw.args.length === 1) {
+        const obj = typeFromRawValue(raw.callee.object, env, signatures);
+        if (isListType(obj)) return listElem(obj);
+      }
       if (rawMemberLength(raw)) return 'int';
       const format = formatCallArgs(raw);
       if (format) return 'string';
@@ -216,6 +229,7 @@ function typeFromRawValue(raw: RawExpr, env: Map<string, DataType>, signatures: 
 
 function concreteType(t: RawType, fallback: DataType = 'int'): DataType {
   if (t === 'int' || t === 'float' || t === 'bool' || t === 'string') return t;
+  if (isListType(t)) return t;
   if (t === 'number') return fallback;
   return fallback;
 }
@@ -225,13 +239,14 @@ function inferDeclType(rawType: RawType, init: RawExpr | undefined, env: Map<str
   if (init) {
     const hint = typeFromRawValue(init, env, signatures);
     if (hint === 'int' || hint === 'float' || hint === 'bool' || hint === 'string') return hint;
+    if (isListType(hint)) return hint;
   }
   if (rawType === 'number' && (lang === 'javascript' || lang === 'typescript')) return 'int';
   return 'int';
 }
 
 function isDefaultFor(expr: Expr, type: DataType): boolean {
-  const d = defaultValue(type);
+  if (isListType(type)) return expr.k === 'listEmpty';
   switch (type) {
     case 'int':
       return expr.k === 'int' && expr.value === 0;
@@ -433,6 +448,8 @@ interface LowerCtx {
   locals: LocalVar[];
   localNames: Set<string>;
   loopNames: string[];
+  forEachLists: string[];
+  listDeclElems: Map<string, PrimitiveType>;
   issues: SourceIssue[];
   isMain: boolean;
 }
@@ -441,7 +458,20 @@ function issue(ctx: LowerCtx, message: string, line = 1, column = 1) {
   ctx.issues.push({ message, line, column, severity: 'error' });
 }
 
-function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
+function lowerExpr(raw: RawExpr, ctx: LowerCtx, expected?: DataType): Expr | null {
+  if (raw.k === 'listEmpty') {
+    const fromRaw =
+      raw.elem === 'int' || raw.elem === 'float' || raw.elem === 'bool' || raw.elem === 'string'
+        ? raw.elem
+        : null;
+    const elem: PrimitiveType | null = fromRaw ?? (expected && isListType(expected) ? listElem(expected) : null);
+    if (!elem) {
+      issue(ctx, 'Empty lists need a list type. Declare the variable as a list first.', raw.line);
+      return null;
+    }
+    return { k: 'listEmpty', elem, type: makeListType(elem) };
+  }
+
   // Math functions, including those wrapped in numeric conversions.
   const math = mathCallOf(raw);
   if (math) {
@@ -497,7 +527,7 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
   if (lenTarget) {
     const inner = lowerExpr(lenTarget, ctx);
     if (!inner) return null;
-    return { k: 'len', arg: inner };
+    return isListType(typeOf(inner)) ? { k: 'listLen', list: inner } : { k: 'len', arg: inner };
   }
 
   switch (raw.k) {
@@ -522,6 +552,18 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
       for (const e of built.errors) issue(ctx, e, raw.line);
       return built.expr;
     }
+    case 'index': {
+      const object = lowerExpr(raw.object, ctx);
+      const index = lowerExpr(raw.index, ctx);
+      if (!object || !index) return null;
+      const ot = typeOf(object);
+      if (!isListType(ot)) {
+        issue(ctx, 'Index access needs a list.', raw.line);
+        return null;
+      }
+      if (typeOf(index) !== 'int') issue(ctx, 'A list index must be a whole number.', raw.line);
+      return { k: 'listGet', list: object, index, type: listElem(ot) };
+    }
     case 'binary': {
       const left = lowerExpr(raw.left, ctx);
       const right = lowerExpr(raw.right, ctx);
@@ -541,6 +583,25 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
       return built.expr;
     }
     case 'call': {
+      if (raw.callee.k === 'member') {
+        if ((raw.callee.name === 'get' || raw.callee.name === 'at') && raw.args.length === 1) {
+          const object = lowerExpr(raw.callee.object, ctx);
+          const index = lowerExpr(raw.args[0], ctx);
+          if (!object || !index) return null;
+          const ot = typeOf(object);
+          if (!isListType(ot)) {
+            issue(ctx, `${raw.callee.name}() needs a list.`, raw.line);
+            return null;
+          }
+          if (typeOf(index) !== 'int') issue(ctx, 'A list index must be a whole number.', raw.line);
+          return { k: 'listGet', list: object, index, type: listElem(ot) };
+        }
+        if (raw.callee.name === 'clone' && raw.args.length === 0) {
+          return lowerExpr(raw.callee.object, ctx, expected);
+        }
+        issue(ctx, 'This call form is not supported.', raw.line);
+        return null;
+      }
       if (raw.callee.k === 'name') {
         const target = ctx.signatures.get(raw.callee.name);
         if (!target) {
@@ -558,7 +619,7 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
         const args: Expr[] = [];
         const argTypes: DataType[] = [];
         for (let i = 0; i < raw.args.length; i++) {
-          const lowered = lowerExpr(raw.args[i], ctx);
+          const lowered = lowerExpr(raw.args[i], ctx, target.params[i].type);
           if (!lowered) return null;
           args.push(lowered);
           argTypes.push(target.params[i].type);
@@ -583,6 +644,102 @@ function lowerExpr(raw: RawExpr, ctx: LowerCtx): Expr | null {
   }
 }
 
+function collectDeclaredTypes(
+  stmts: RawStmt[],
+  env: Map<string, DataType>,
+  signatures: SigMap,
+  lang: LanguageId
+): void {
+  for (const s of stmts) {
+    if (s.k === 'decl' && s.name) {
+      if (s.init?.k === 'listEmpty' && s.init.elem === 'unknown') continue;
+      if (!env.has(s.name)) env.set(s.name, inferDeclType(s.type ?? 'unknown', s.init, env, signatures, lang));
+    }
+    if (s.k === 'if') {
+      collectDeclaredTypes(s.then ?? [], env, signatures, lang);
+      collectDeclaredTypes(s.else ?? [], env, signatures, lang);
+    }
+    if (s.k === 'for' || s.k === 'while' || s.k === 'forEach') {
+      collectDeclaredTypes(s.body ?? [], env, signatures, lang);
+    }
+  }
+}
+
+function findListValueType(
+  stmts: RawStmt[],
+  name: string,
+  env: Map<string, DataType>,
+  signatures: SigMap
+): PrimitiveType | null {
+  for (const s of stmts) {
+    if (s.k === 'call' && s.expr && s.expr.k === 'call') {
+      const call = s.expr;
+      let value: RawExpr | null = null;
+      if (call.callee.k === 'member' && call.callee.object.k === 'id' && call.callee.object.name === name) {
+        value = call.args[0] ?? null;
+      } else if (call.callee.k === 'name' && call.callee.name === 'append' && call.args[0]?.k === 'id' && call.args[0].name === name) {
+        value = call.args[1] ?? null;
+      }
+      if (value) {
+        const t = typeFromRawValue(value, env, signatures);
+        if (t === 'int' || t === 'float' || t === 'bool' || t === 'string') return t;
+      }
+    }
+    if (s.k === 'indexAssign' && s.name === name && s.expr) {
+      const t = typeFromRawValue(s.expr, env, signatures);
+      if (t === 'int' || t === 'float' || t === 'bool' || t === 'string') return t;
+    }
+    const nested =
+      s.k === 'forEach'
+        ? findListValueType(s.body ?? [], name, env, signatures)
+        : s.k === 'if'
+          ? findListValueType(s.then ?? [], name, env, signatures) ?? findListValueType(s.else ?? [], name, env, signatures)
+          : (s.k === 'for' || s.k === 'while')
+            ? findListValueType(s.body ?? [], name, env, signatures)
+            : null;
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function inferListDeclElems(stmts: RawStmt[], env: Map<string, DataType>, signatures: SigMap): Map<string, PrimitiveType> {
+  const out = new Map<string, PrimitiveType>();
+  const visit = (list: RawStmt[]) => {
+    for (const s of list) {
+      if (s.k === 'decl' && s.name && s.init?.k === 'listEmpty' && s.init.elem === 'unknown') {
+        const hint = findListValueType(stmts, s.name, env, signatures);
+        if (hint) out.set(s.name, hint);
+      }
+      if (s.k === 'if') {
+        visit(s.then ?? []);
+        visit(s.else ?? []);
+      }
+      if (s.k === 'for' || s.k === 'while' || s.k === 'forEach') visit(s.body ?? []);
+    }
+  };
+  visit(stmts);
+  return out;
+}
+
+function appendOf(raw: RawExpr, ctx: LowerCtx): { name: string; elem: PrimitiveType; value: RawExpr } | null {
+  if (raw.k !== 'call') return null;
+  if (raw.callee.k === 'member') {
+    if (!['push', 'append', 'add', 'Add', 'push_back'].includes(raw.callee.name)) return null;
+    if (raw.callee.object.k !== 'id' || raw.args.length !== 1) return null;
+    const type = ctx.env.get(raw.callee.object.name);
+    if (!type || !isListType(type)) return null;
+    return { name: raw.callee.object.name, elem: listElem(type), value: raw.args[0] };
+  }
+  if (raw.callee.k === 'name' && raw.callee.name === 'append' && raw.args.length === 2) {
+    const target = raw.args[0];
+    if (target.k !== 'id') return null;
+    const type = ctx.env.get(target.name);
+    if (!type || !isListType(type)) return null;
+    return { name: target.name, elem: listElem(type), value: raw.args[1] };
+  }
+  return null;
+}
+
 function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDef[]): Stmt[] {
   const out: Stmt[] = [];
   for (const raw of raws) {
@@ -595,7 +752,10 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
         break;
       case 'decl': {
         if (!raw.name) break;
-        const type = inferDeclType(raw.type ?? 'unknown', raw.init, ctx.env, ctx.signatures, ctx.lang);
+        let type = inferDeclType(raw.type ?? 'unknown', raw.init, ctx.env, ctx.signatures, ctx.lang);
+        if (raw.init?.k === 'listEmpty' && raw.init.elem === 'unknown') {
+          type = makeListType(ctx.listDeclElems.get(raw.name) ?? 'int');
+        }
         if (ctx.localNames.has(raw.name) || ctx.env.has(raw.name)) {
           issue(ctx, `Variable "${raw.name}" is declared twice.`, line);
           break;
@@ -604,7 +764,7 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
         ctx.localNames.add(raw.name);
         ctx.locals.push({ name: raw.name, type });
         if (raw.init) {
-          const value = lowerExpr(raw.init, ctx);
+          const value = lowerExpr(raw.init, ctx, type);
           if (value && !isDefaultFor(value, type)) out.push({ k: 'set', name: raw.name, value });
         }
         break;
@@ -628,14 +788,95 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
           issue(ctx, `Parameters cannot be assigned in a graph. Use a local variable instead.`, line);
           break;
         }
-        const value = lowerExpr(raw.expr, ctx);
+        if (ctx.loopNames.includes(raw.name)) {
+          issue(ctx, `Loop variable "${raw.name}" cannot be assigned.`, line);
+          break;
+        }
+        if (isListType(type) && ctx.forEachLists.includes(raw.name)) {
+          issue(ctx, `Cannot replace list "${raw.name}" inside its own For Each loop.`, line);
+          break;
+        }
+        const append = appendOf(raw.expr, ctx);
+        if (append) {
+          if (append.name !== raw.name) {
+            issue(ctx, 'The append result must be assigned back to the same list.', line);
+            break;
+          }
+          if (ctx.forEachLists.includes(append.name)) {
+            issue(ctx, `Cannot add to list "${append.name}" inside its own For Each loop.`, line);
+            break;
+          }
+          const value = lowerExpr(append.value, ctx, append.elem);
+          if (value) out.push({ k: 'listPush', name: append.name, elem: append.elem, value });
+          break;
+        }
+        const value = lowerExpr(raw.expr, ctx, type);
+        if (value && isListType(type) && isListType(typeOf(value)) && value.k !== 'listEmpty') {
+          issue(ctx, 'Copying a whole list is not supported. Push items into the target list instead.', line);
+          break;
+        }
         if (value) out.push({ k: 'set', name: raw.name, value });
+        break;
+      }
+      case 'indexAssign': {
+        if (!raw.name || !raw.at || !raw.expr) break;
+        const type = ctx.env.get(raw.name);
+        if (!type || !isListType(type)) {
+          issue(ctx, `"${raw.name}" is not a list variable.`, line);
+          break;
+        }
+        if (params.some((p) => p.name === raw.name) || ctx.loopNames.includes(raw.name)) {
+          issue(ctx, `"${raw.name}" cannot be changed here.`, line);
+          break;
+        }
+        if (ctx.forEachLists.includes(raw.name)) {
+          issue(ctx, `Cannot change list "${raw.name}" inside its own For Each loop.`, line);
+          break;
+        }
+        const index = lowerExpr(raw.at, ctx);
+        const value = lowerExpr(raw.expr, ctx, listElem(type));
+        if (!index || !value) break;
+        if (typeOf(index) !== 'int') issue(ctx, 'A list index must be a whole number.', line);
+        out.push({ k: 'listSet', name: raw.name, elem: listElem(type), index, value });
+        break;
+      }
+      case 'forEach': {
+        if (!raw.name || !raw.expr) break;
+        const list = lowerExpr(raw.expr, ctx);
+        if (!list) break;
+        const listType = typeOf(list);
+        if (!isListType(listType)) {
+          issue(ctx, 'For Each needs a list.', line);
+          break;
+        }
+        if (list.k !== 'var') {
+          issue(ctx, 'For Each needs a list variable.', line);
+          break;
+        }
+        if (params.some((p) => p.name === raw.name) || ctx.localNames.has(raw.name) || ctx.loopNames.includes(raw.name)) {
+          issue(ctx, `Loop item "${raw.name}" collides with another variable.`, line);
+          break;
+        }
+        const elem = listElem(listType);
+        ctx.env.set(raw.name, elem);
+        ctx.loopNames.push(raw.name);
+        ctx.forEachLists.push(list.name);
+        const body = lowerStatements(raw.body ?? [], ctx, params);
+        ctx.forEachLists.pop();
+        ctx.loopNames.pop();
+        ctx.env.delete(raw.name);
+        out.push({ k: 'forEach', name: list.name, item: raw.name, elem, body });
         break;
       }
       case 'print': {
         if (!raw.value) break;
         const value = lowerExpr(raw.value, ctx);
-        if (value) out.push({ k: 'print', value });
+        if (!value) break;
+        if (isListType(typeOf(value))) {
+          issue(ctx, 'Print one list item or the list length, not the whole list.', line);
+          break;
+        }
+        out.push({ k: 'print', value });
         break;
       }
       case 'if': {
@@ -686,12 +927,22 @@ function lowerStatements(raws: RawStmt[], ctx: LowerCtx, params: FunctionParamDe
           out.push({ k: 'return', value: defaultValue(concreteType(ctx.func.ret)) });
           break;
         }
-        const value = lowerExpr(raw.value, ctx);
+        const value = lowerExpr(raw.value, ctx, concreteType(ctx.func.ret));
         if (value) out.push({ k: 'return', value });
         break;
       }
       case 'call': {
         if (!raw.expr || raw.expr.k !== 'call') break;
+        const append = appendOf(raw.expr, ctx);
+        if (append) {
+          if (ctx.forEachLists.includes(append.name)) {
+            issue(ctx, `Cannot add to list "${append.name}" inside its own For Each loop.`, line);
+            break;
+          }
+          const value = lowerExpr(append.value, ctx, append.elem);
+          if (value) out.push({ k: 'listPush', name: append.name, elem: append.elem, value });
+          break;
+        }
         const targetName = raw.expr.callee.k === 'name' ? raw.expr.callee.name : null;
         const target = targetName ? ctx.signatures.get(targetName) : null;
         if (!target) {
@@ -734,6 +985,10 @@ function lowerFunc(
 ): CompiledFunc {
   const env = new Map<string, DataType>();
   for (const p of params) env.set(p.name, p.type);
+  const declaredTypes = new Map<string, DataType>();
+  for (const p of params) declaredTypes.set(p.name, p.type);
+  collectDeclaredTypes(raw.body, declaredTypes, signatures, lang);
+  const listDeclElems = inferListDeclElems(raw.body, declaredTypes, signatures);
   const ctx: LowerCtx = {
     lang,
     env,
@@ -742,6 +997,8 @@ function lowerFunc(
     locals: [],
     localNames: new Set(),
     loopNames: [],
+    forEachLists: [],
+    listDeclElems,
     issues,
     isMain: raw.isMain,
   };
@@ -780,6 +1037,17 @@ function buildProgram(rawFuncs: RawFunc[], lang: LanguageId): { program: Program
       const sig = signatures.get(fn.name);
       if (!sig) continue;
       sig.ret = inferReturnType(fn, sig.params, signatures, lang);
+    }
+  }
+
+  for (const fn of names.values()) {
+    const sig = signatures.get(fn.name);
+    if (!sig) continue;
+    if (sig.params.some((p) => isListType(p.type))) {
+      issues.push({ message: `List parameters are not supported (${fn.name}). Use a list variable inside the function.`, line: fn.line, column: 1, severity: 'error' });
+    }
+    if (isListType(sig.ret)) {
+      issues.push({ message: `List return values are not supported (${fn.name}). Return one item or a length.`, line: fn.line, column: 1, severity: 'error' });
     }
   }
 
@@ -857,7 +1125,7 @@ class GraphBuilder {
     this.addEdge(source.nodeId, source.handle, target, targetHandle, kind, type);
   }
 
-  private exprNode(e: Expr, x: number, y: number, loopScope: Map<string, string>): PinRef | null {
+  private exprNode(e: Expr, x: number, y: number, loopScope: Map<string, PinRef>): PinRef | null {
     switch (e.k) {
       case 'int': {
         const id = this.addNode('literal', { valueType: 'int', value: String(e.value) }, x, y);
@@ -876,8 +1144,8 @@ class GraphBuilder {
         return { nodeId: id, handle: 'out', type: 'string' };
       }
       case 'var': {
-        const loopId = loopScope.get(e.name);
-        if (loopId) return { nodeId: loopId, handle: 'index', type: 'int' };
+        const loopRef = loopScope.get(e.name);
+        if (loopRef) return loopRef;
         const param = this.doc.params.find((p) => p.name === e.name);
         if (param) return { nodeId: this.entryId, handle: `p:${param.id}`, type: param.type };
         const varId = this.varByName.get(e.name);
@@ -920,6 +1188,24 @@ class GraphBuilder {
         this.connect(value, id, 'value', 'data', typeOf(e.arg));
         return { nodeId: id, handle: 'out', type: 'int' };
       }
+      case 'listEmpty': {
+        const id = this.addNode('newList', { elemType: e.elem }, x, y);
+        return { nodeId: id, handle: 'out', type: e.type };
+      }
+      case 'listGet': {
+        const id = this.addNode('listGet', {}, x, y);
+        const list = this.exprNode(e.list, x - 280, y - 70, loopScope);
+        const index = this.exprNode(e.index, x - 280, y + 40, loopScope);
+        this.connect(list, id, 'list', 'data', typeOf(e.list));
+        this.connect(index, id, 'index', 'data', 'int');
+        return { nodeId: id, handle: 'out', type: e.type };
+      }
+      case 'listLen': {
+        const id = this.addNode('listLength', {}, x, y);
+        const list = this.exprNode(e.list, x - 280, y, loopScope);
+        this.connect(list, id, 'list', 'data', typeOf(e.list));
+        return { nodeId: id, handle: 'out', type: 'int' };
+      }
       case 'call': {
         const target = this.functionMap.get(e.name);
         if (!target) {
@@ -940,7 +1226,7 @@ class GraphBuilder {
     }
   }
 
-  private stmtNode(s: Stmt, x: number, y: number, loopScope: Map<string, string>): { id: string; continuation: PinRef | null; terminal?: boolean } {
+  private stmtNode(s: Stmt, x: number, y: number, loopScope: Map<string, PinRef>): { id: string; continuation: PinRef | null; terminal?: boolean } {
     switch (s.k) {
       case 'set': {
         const varId = this.varByName.get(s.name);
@@ -988,12 +1274,36 @@ class GraphBuilder {
         }
         return { id, continuation: null, terminal: true };
       }
+      case 'listPush': {
+        const varId = this.varByName.get(s.name);
+        if (!varId) {
+          this.issues.push({ message: `Variable "${s.name}" is missing from the graph.`, line: 1, column: 1, severity: 'error' });
+          return { id: '', continuation: null };
+        }
+        const id = this.addNode('listPush', { variableId: varId }, x, y);
+        const value = this.exprNode(s.value, x - 300, y - 150, loopScope);
+        this.connect(value, id, 'value', 'data', typeOf(s.value));
+        return { id, continuation: { nodeId: id, handle: 'out' } };
+      }
+      case 'listSet': {
+        const varId = this.varByName.get(s.name);
+        if (!varId) {
+          this.issues.push({ message: `Variable "${s.name}" is missing from the graph.`, line: 1, column: 1, severity: 'error' });
+          return { id: '', continuation: null };
+        }
+        const id = this.addNode('listSet', { variableId: varId }, x, y);
+        const index = this.exprNode(s.index, x - 300, y - 220, loopScope);
+        const value = this.exprNode(s.value, x - 300, y - 80, loopScope);
+        this.connect(index, id, 'index', 'data', 'int');
+        this.connect(value, id, 'value', 'data', typeOf(s.value));
+        return { id, continuation: { nodeId: id, handle: 'out' } };
+      }
       default:
         return { id: '', continuation: null };
     }
   }
 
-  buildBody(stmts: Stmt[], source: PinRef | null, startX: number, startY: number, loopScope: Map<string, string>): PinRef | null {
+  buildBody(stmts: Stmt[], source: PinRef | null, startX: number, startY: number, loopScope: Map<string, PinRef>): PinRef | null {
     let cursorX = startX;
     let cursor: PinRef | null = source;
     for (const s of stmts) {
@@ -1016,7 +1326,20 @@ class GraphBuilder {
         this.connect(first, id, 'first', 'data', 'int');
         this.connect(last, id, 'last', 'data', 'int');
         const inner = new Map(loopScope);
-        inner.set(s.index, id);
+        inner.set(s.index, { nodeId: id, handle: 'index', type: 'int' });
+        this.buildBody(s.body, { nodeId: id, handle: 'body' }, cursorX + 340, startY + 360, inner);
+        cursor = { nodeId: id, handle: 'completed' };
+        cursorX += 700;
+        continue;
+      }
+      if (s.k === 'forEach') {
+        const id = this.addNode('forEach', { itemName: s.item }, cursorX, startY);
+        if (cursor) this.connect(cursor, id, 'in', 'exec');
+        const listExpr: Expr = { k: 'var', name: s.name, type: makeListType(s.elem) };
+        const list = this.exprNode(listExpr, cursorX - 300, startY - 150, loopScope);
+        this.connect(list, id, 'list', 'data', makeListType(s.elem));
+        const inner = new Map(loopScope);
+        inner.set(s.item, { nodeId: id, handle: 'item', type: s.elem });
         this.buildBody(s.body, { nodeId: id, handle: 'body' }, cursorX + 340, startY + 360, inner);
         cursor = { nodeId: id, handle: 'completed' };
         cursorX += 700;
@@ -1049,6 +1372,9 @@ function isPureNode(node: GraphNode, graphs: GraphDoc[]): boolean {
     case 'unary':
     case 'math':
     case 'stringLength':
+    case 'newList':
+    case 'listGet':
+    case 'listLength':
     case 'getVar':
       return true;
     case 'call': {
@@ -1080,7 +1406,11 @@ function estimatedNodeHeight(node: GraphNode, graph: GraphDoc, graphs: GraphDoc[
     node.type === 'math' ||
     node.type === 'setVar' ||
     node.type === 'getVar' ||
-    node.type === 'call'
+    node.type === 'call' ||
+    node.type === 'listPush' ||
+    node.type === 'listSet' ||
+    node.type === 'forEach' ||
+    node.type === 'newList'
   ) {
     params = 38;
   }

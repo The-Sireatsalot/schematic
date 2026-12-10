@@ -47,6 +47,24 @@ export const EXAMPLES: ExampleProgram[] = [
 `,
   },
   {
+    id: 'list-sum',
+    name: 'List Sum',
+    blurb: 'A list: append, length, index and for-each.',
+    source: `def main() -> None:
+    numbers: list[int] = []
+    numbers.append(4)
+    numbers.append(7)
+    numbers.append(2)
+    total: int = 0
+    for n in numbers:
+        total = total + n
+    print(total)
+    print(len(numbers))
+    numbers[0] = 10
+    print(numbers[0])
+`,
+  },
+  {
     id: 'times-table',
     name: 'Times Table',
     blurb: 'Two loops and text joining.',

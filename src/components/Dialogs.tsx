@@ -58,11 +58,26 @@ function ModalShell({
 }
 
 const TYPES: DataType[] = ['int', 'float', 'bool', 'string'];
+const VARIABLE_TYPES: DataType[] = [
+  ...TYPES,
+  'list<int>',
+  'list<float>',
+  'list<bool>',
+  'list<string>',
+];
 
-function TypePicker({ value, onChange }: { value: DataType; onChange: (type: DataType) => void }) {
+function TypePicker({
+  value,
+  onChange,
+  types = VARIABLE_TYPES,
+}: {
+  value: DataType;
+  onChange: (type: DataType) => void;
+  types?: DataType[];
+}) {
   return (
     <div className="type-picker" role="group" aria-label="Type">
-      {TYPES.map((t) => (
+      {types.map((t) => (
         <button
           type="button"
           key={t}
@@ -107,7 +122,7 @@ function VariableDialog({ variableId, onClose }: { variableId?: string; onClose:
         </label>
         <div className="form-field">
           <span>Type</span>
-          <TypePicker value={type} onChange={setType} />
+          <TypePicker value={type} onChange={setType} types={VARIABLE_TYPES} />
         </div>
         {editing && (
           <div className="form-note">

@@ -17,6 +17,8 @@ export type RawExpr =
   | { k: 'binary'; op: RawBinaryOp; left: RawExpr; right: RawExpr; line: number }
   | { k: 'call'; callee: RawCallee; args: RawExpr[]; line: number }
   | { k: 'member'; object: RawExpr; name: string; line: number }
+  | { k: 'index'; object: RawExpr; index: RawExpr; line: number }
+  | { k: 'listEmpty'; elem: RawType; line: number }
   | { k: 'cast'; target: RawType | 'string'; expr: RawExpr; line: number };
 
 export type RawBinaryOp =
@@ -50,6 +52,8 @@ export interface RawStmt {
     | 'return'
     | 'call'
     | 'drop'
+    | 'forEach'
+    | 'indexAssign'
     | 'unsupported';
   line: number;
   name?: string;
@@ -65,6 +69,7 @@ export interface RawStmt {
   first?: RawExpr;
   last?: RawExpr;
   step?: number;
+  at?: RawExpr;
   text?: string;
 }
 
@@ -113,9 +118,51 @@ const TYPE_WORDS = new Set([
   'var',
 ]);
 
+function primitiveFromText(text: string): 'int' | 'float' | 'bool' | 'string' | null {
+  const lower = text.trim().replace(/^std::/, '').toLowerCase();
+  if (lower === 'int' || lower === 'i32' || lower === 'i64' || lower === 'integer' || lower === 'int32' || lower === 'int64') return 'int';
+  if (lower === 'float' || lower === 'double' || lower === 'f64' || lower === 'f32' || lower === 'float64') return 'float';
+  if (lower === 'bool' || lower === 'boolean') return 'bool';
+  if (lower === 'string' || lower === 'str') return 'string';
+  return null;
+}
+
 export function rawTypeFromText(text: string, lang: LanguageId): RawType {
-  const t = text.trim().replace(/\s+/g, ' ');
-  const base = t.replace(/^const\s+/, '').replace(/^std::/, '').replace(/\[\]$/, '');
+  const t = text.trim().replace(/\s+/g, ' ').replace(/^const\s+/, '');
+  const stripped = t.replace(/^std::/, '');
+  const arrayForm = stripped.match(/^(.+)\[\]$/);
+  if (arrayForm) {
+    const elem = primitiveFromText(arrayForm[1]);
+    if (elem) return `list<${elem}>`;
+    return 'unknown';
+  }
+  const pyList = stripped.match(/^(?:list|List)\[(.+)\]$/);
+  if (pyList) {
+    const elem = primitiveFromText(pyList[1]);
+    return elem ? `list<${elem}>` : 'unknown';
+  }
+  const listForm = stripped.match(/^(?:list|List|MutableList|ArrayList|vector|Vec|Array)<(.+)>$/);
+  if (listForm) {
+    const elem = primitiveFromText(listForm[1]);
+    if (elem) {
+      if (stripped.startsWith('Array<') && elem === 'int') return 'list<float>';
+      return `list<${elem}>`;
+    }
+    return 'unknown';
+  }
+  const goForm = stripped.match(/^\[\](.+)$/);
+  if (goForm) {
+    const elem = primitiveFromText(goForm[1]);
+    if (elem) return `list<${elem}>`;
+    return 'unknown';
+  }
+  const swiftForm = stripped.match(/^\[(.+)\]$/);
+  if (swiftForm) {
+    const elem = primitiveFromText(swiftForm[1]);
+    if (elem) return `list<${elem}>`;
+    return 'unknown';
+  }
+  const base = stripped;
   const lower = base.toLowerCase();
   if (lower === 'void' || base === 'None' || lower === 'null') return 'void';
   if (lower === 'bool' || lower === 'boolean') return 'bool';
@@ -124,7 +171,6 @@ export function rawTypeFromText(text: string, lang: LanguageId): RawType {
   if (lower === 'int' || lower === 'i32' || lower === 'i64' || lower === 'number') {
     return lang === 'javascript' || lang === 'typescript' ? 'number' : 'int';
   }
-  if (lower.endsWith('[]')) return 'unknown';
   return 'unknown';
 }
 
@@ -483,6 +529,17 @@ class ExprParser {
       this.expectOp(')');
       return expr;
     }
+    if (tok.t === 'op' && tok.v === '[') {
+      this.next();
+      if (this.atOp(']')) {
+        this.next();
+        return { k: 'listEmpty', elem: 'unknown', line: tok.line };
+      }
+      this.fail('List literals with items are not supported. Use New List and List Push.', tok);
+      while (this.peek().t !== 'eof' && !this.atOp(']')) this.next();
+      if (this.atOp(']')) this.next();
+      return { k: 'listEmpty', elem: 'unknown', line: tok.line };
+    }
     this.fail(`Expected an expression but found "${tok.v || 'end of line'}".`, tok);
     if (tok.t !== 'eof') this.next();
     return { k: 'num', value: 0, isFloat: false, line: tok.line };
@@ -501,6 +558,13 @@ class ExprParser {
               ? { k: 'member', object: expr.object, name: expr.name }
               : { k: 'name', name: expressionName(expr) };
         expr = { k: 'call', callee, args, line: tok.line };
+        continue;
+      }
+      if (this.atOp('[')) {
+        const tok = this.next();
+        const index = this.parseExpression(0);
+        this.expectOp(']');
+        expr = { k: 'index', object: expr, index, line: tok.line };
         continue;
       }
       if (this.atOp('.') || this.atOp('::')) {

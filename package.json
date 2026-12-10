@@ -1,7 +1,7 @@
 {
   "name": "schematic",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "Schematic - a two-way visual scripting IDE",
   "type": "module",
   "scripts": {

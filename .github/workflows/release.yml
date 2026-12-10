@@ -60,7 +60,7 @@ jobs:
       - name: Smoke test the packaged app
         shell: bash
         run: |
-          OUT=$(SCHEMATIC_SMOKE=1 ./release/win-unpacked/Schematic.exe 2>&1)
+          OUT=$(SCHEMATIC_SMOKE=1 SCHEMATIC_SMOKE_RUN=1 SCHEMATIC_SMOKE_LIST=1 ./release/win-unpacked/Schematic.exe 2>&1)
           echo "$OUT"
           echo "$OUT" | grep -q '"errors":\[\]' || { echo "packaged app smoke test failed"; exit 1; }
 

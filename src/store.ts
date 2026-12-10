@@ -153,8 +153,9 @@ interface AppStore {
 /*  Persistence                                                       */
 /* ------------------------------------------------------------------ */
 
-const DATA_TYPES = new Set(['int', 'float', 'bool', 'string']);
-const VALUE_TYPES = new Set([...DATA_TYPES, 'void']);
+const DATA_TYPES = new Set(['int', 'float', 'bool', 'string', 'list<int>', 'list<float>', 'list<bool>', 'list<string>']);
+const VALUE_TYPES = new Set(['int', 'float', 'bool', 'string', 'void']);
+const PARAM_TYPES = new Set(['int', 'float', 'bool', 'string']);
 const NODE_TYPE_SET = new Set(Object.keys(NODE_DEFS));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -255,7 +256,7 @@ function isProject(value: unknown): value is Project {
         typeof paramValue.id !== 'string' ||
         typeof paramValue.name !== 'string' ||
         typeof paramValue.type !== 'string' ||
-        !DATA_TYPES.has(paramValue.type)
+        !PARAM_TYPES.has(paramValue.type)
       ) {
         return false;
       }
@@ -473,7 +474,9 @@ export const useAppStore = create<AppStore>((set, get) => {
     const variable = graph.variables.find((v) => v.id === id);
     if (!variable) return;
     const used = graph.nodes.filter(
-      (n) => (n.type === 'setVar' || n.type === 'getVar') && n.data.params.variableId === id
+      (n) =>
+        (n.type === 'setVar' || n.type === 'getVar' || n.type === 'listPush' || n.type === 'listSet') &&
+        n.data.params.variableId === id
     ).length;
     set({
       prompt: {
@@ -888,7 +891,10 @@ export const useAppStore = create<AppStore>((set, get) => {
         v.name = nextName;
         if (patch.type) v.type = patch.type;
         for (const node of g.nodes) {
-          if ((node.type === 'setVar' || node.type === 'getVar') && node.data.params.variableId === id) {
+          if (
+            (node.type === 'setVar' || node.type === 'getVar' || node.type === 'listPush' || node.type === 'listSet') &&
+            node.data.params.variableId === id
+          ) {
             reconcileNodeEdges(draft, g, node);
           }
         }
@@ -912,7 +918,11 @@ export const useAppStore = create<AppStore>((set, get) => {
         if (!g) return false;
         const nodeIds = new Set(
           g.nodes
-            .filter((n) => (n.type === 'setVar' || n.type === 'getVar') && n.data.params.variableId === id)
+            .filter(
+              (n) =>
+                (n.type === 'setVar' || n.type === 'getVar' || n.type === 'listPush' || n.type === 'listSet') &&
+                n.data.params.variableId === id
+            )
             .map((n) => n.id)
         );
         g.variables = g.variables.filter((v) => v.id !== id);
@@ -1420,7 +1430,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         if (node.type === 'onStart' || node.type === 'functionEntry') continue;
         if (node.type === 'return' && graph.kind === 'main') continue;
         let variableId: string | null = null;
-        if (node.type === 'setVar' || node.type === 'getVar') {
+        if (node.type === 'setVar' || node.type === 'getVar' || node.type === 'listPush' || node.type === 'listSet') {
           const name = clip.variables.get(String(node.data.params.variableId ?? ''));
           const target = name ? graph.variables.find((variable) => variable.name === name) : undefined;
           if (!target) continue;
@@ -1658,6 +1668,7 @@ function describeVariableName(graph: GraphDoc, name: string, excludeId?: string)
   if (graph.variables.some((v) => v.name === name && v.id !== excludeId)) return `A variable named "${name}" already exists in this graph.`;
   if (graph.params.some((p) => p.name === name)) return `"${name}" is already a function parameter.`;
   if (graph.nodes.some((n) => n.type === 'forLoop' && n.data.params.indexName === name)) return `"${name}" is used as a loop index.`;
+  if (graph.nodes.some((n) => n.type === 'forEach' && n.data.params.itemName === name)) return `"${name}" is used as a loop item.`;
   return null;
 }
 
