@@ -30,7 +30,8 @@ export type LanguageId =
   | 'rust'
   | 'kotlin'
   | 'dart'
-  | 'swift';
+  | 'swift'
+  | 'arduino';
 
 export const LANGUAGE_IDS: LanguageId[] = [
   'python',
@@ -44,6 +45,7 @@ export const LANGUAGE_IDS: LanguageId[] = [
   'kotlin',
   'dart',
   'swift',
+  'arduino',
 ];
 
 export interface LanguageInfo {
@@ -66,6 +68,7 @@ export const LANGUAGES: Record<LanguageId, LanguageInfo> = {
   kotlin: { id: 'kotlin', label: 'Kotlin', filename: 'Main.kt', extension: 'kt', color: '#a97bff' },
   dart: { id: 'dart', label: 'Dart', filename: 'main.dart', extension: 'dart', color: '#54c5f8' },
   swift: { id: 'swift', label: 'Swift', filename: 'main.swift', extension: 'swift', color: '#f05138' },
+  arduino: { id: 'arduino', label: 'Arduino', filename: 'main.ino', extension: 'ino', color: '#00979d' },
 };
 
 export interface Pin {

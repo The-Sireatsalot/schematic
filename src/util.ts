@@ -36,7 +36,8 @@ export const RESERVED_WORDS = new Set<string>(
   struct super switch synchronized template this throw throws trait true try type typedef typeof u8 u16
   u32 u64 u128 uint union unsafe unsigned use using var virtual void volatile when where while with yield
   main Main Program Console System Math String Integer Double Boolean Object String[] Select int32 int64
-  float64 f32 f64 i8 i16 i32 i64 isize usize str Vec Option Result Some Ok Err`.split(/\s+/)
+  float64 f32 f64 i8 i16 i32 i64 isize usize str Vec Option Result Some Ok Err
+  Arduino setup loop Serial`.split(/\s+/)
 );
 
 export function escapeString(value: string): string {

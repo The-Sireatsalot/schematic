@@ -452,7 +452,7 @@ class ExprParser {
   }
 
   private tryCStyleCast(): RawExpr | null {
-    if (this.lang !== 'csharp' && this.lang !== 'java' && this.lang !== 'cpp') return null;
+    if (this.lang !== 'csharp' && this.lang !== 'java' && this.lang !== 'cpp' && this.lang !== 'arduino') return null;
     if (!this.atOp('(')) return null;
     const save = this.pos;
     this.next();

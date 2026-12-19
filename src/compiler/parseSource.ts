@@ -126,7 +126,7 @@ export function prepareLines(code: string, lang: LanguageId): LineInfo[] {
     let text = stripComment(raw[i], lang);
     const indent = leadingIndent(text);
     const trim = text.trim();
-    if (lang === 'cpp' && trim.startsWith('#')) continue;
+    if ((lang === 'cpp' || lang === 'arduino') && trim.startsWith('#')) continue;
     if ((lang === 'csharp' || lang === 'java') && /^(using|package|import)\b/.test(trim)) continue;
     if (lang === 'cpp' && /^using\b/.test(trim)) continue;
     if ((lang === 'kotlin' || lang === 'dart' || lang === 'swift') && /^import\b/.test(trim)) continue;
@@ -265,7 +265,7 @@ export function parseFunctionHeader(line: string, lang: LanguageId): ParsedHeade
   let text = line.trim();
   if (!text) return null;
   if (lang !== 'python') text = text.replace(/\{\s*$/, '').trim();
-  const isMainName = (n: string) => n.toLowerCase() === 'main';
+  const isMainName = (n: string) => n.toLowerCase() === 'main' || (lang === 'arduino' && n === 'setup');
   if (lang === 'python') {
     const m = text.match(/^def\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*([^:]+))?\s*:\s*$/);
     if (!m) return null;
@@ -544,6 +544,7 @@ function headerCondition(header: string, keyword: string, lang: LanguageId): str
   text = text.slice(keyword.length).trim();
   if (
     lang === 'cpp' ||
+    lang === 'arduino' ||
     lang === 'csharp' ||
     lang === 'java' ||
     lang === 'javascript' ||
@@ -578,6 +579,10 @@ function parseBraceStatements(lines: LineInfo[], ctx: BraceCtx): RawStmt[] {
       continue;
     }
     if (trim === 'pass' || /^_\s*=\s*/.test(trim)) {
+      i++;
+      continue;
+    }
+    if (ctx.lang === 'arduino' && /^Serial\.begin\s*\(/.test(trim)) {
       i++;
       continue;
     }
@@ -777,7 +782,7 @@ function parseForEachHeader(
       item = m[1];
       listText = m[2];
     }
-  } else if (lang === 'java' || lang === 'cpp') {
+  } else if (lang === 'java' || lang === 'cpp' || lang === 'arduino') {
     const inner = parenContent(text);
     if (inner) {
       const m = inner.match(/^[A-Za-z_][\w:<>\[\]]*\s+([A-Za-z_]\w*)\s*:\s*(.+)$/);
@@ -939,6 +944,10 @@ function parsePrintLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt |
   } else if (/^println!\s*\(/.test(trim)) {
     inner = parenContent(trim);
     rustFormat = true;
+  } else if (/^Serial\.println\s*\(/.test(trim)) {
+    inner = parenContent(trim);
+  } else if (/^Serial\.print\s*\(/.test(trim)) {
+    inner = parenContent(trim);
   } else if (/^println\s*\(/.test(trim)) {
     inner = parenContent(trim);
   } else if (/^print\s*\(/.test(trim)) {
@@ -1023,7 +1032,7 @@ function parseDeclLine(trim: string, ctx: BraceCtx, lineNum: number): RawStmt | 
       return { k: 'decl', line: lineNum, name: m[1], type, init: init ?? undefined };
     }
   }
-  if (lang === 'csharp' || lang === 'java' || lang === 'cpp' || lang === 'dart') {
+  if (lang === 'csharp' || lang === 'java' || lang === 'cpp' || lang === 'dart' || lang === 'arduino') {
     const m = stripped.match(/^([A-Za-z_][\w:.<>\[\]]*)\s+([A-Za-z_]\w*)\s*(?:=\s*(.+))?$/);
     if (!m) return null;
     if (!isTypeStart(m[1], lang)) return null;
@@ -1450,6 +1459,17 @@ export function parseSource(code: string, lang: LanguageId): { funcs: RawFunc[];
       if (!close) {
         issues.push({ message: 'Unclosed function body.', line: line.num, column: line.indent + 1, severity: 'error' });
         break;
+      }
+      if (lang === 'arduino' && header.name === 'loop' && !header.isMain) {
+        const hasCode = close.body.some((l) => {
+          const t = l.text.trim();
+          return Boolean(t) && t !== ';' && t !== '{}';
+        });
+        if (hasCode) {
+          issues.push({ message: 'The Arduino loop() function is not supported. Put code in setup().', line: line.num, column: line.indent + 1, severity: 'error' });
+        }
+        i = close.close.line + 1;
+        continue;
       }
       const ctx: BraceCtx = { lang, isMain: header.isMain, issues };
       const body = parseBraceStatements(close.body, ctx);

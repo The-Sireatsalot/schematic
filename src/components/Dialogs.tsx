@@ -294,7 +294,7 @@ function HelpDialog({ onClose }: { onClose: () => void }) {
           <h3>Project</h3>
           <p>Projects save automatically in this browser. Export a project as JSON to move it between machines, or export the current source file for use elsewhere.</p>
           <h3>Typing</h3>
-          <p>Variables, parameters and functions are checked against all eleven target languages. Use the language picker in the top bar to switch between Python, JavaScript, TypeScript, C#, Java, C++, Go, Rust, Kotlin, Dart and Swift.</p>
+          <p>Variables, parameters and functions are checked against all twelve target languages. Use the language picker in the top bar to switch between Python, JavaScript, TypeScript, C#, Java, C++, Go, Rust, Kotlin, Dart, Swift and Arduino.</p>
           <h3>Run</h3>
           <p>Press F5 to run the graph logic inside the app and see the printed output below the canvas. The run is simulated, so every language gives the same result. A step limit stops runaway loops.</p>
         </section>

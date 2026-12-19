@@ -319,6 +319,7 @@ const unsupported: Array<[LanguageId, string]> = [
   ['cpp', '#include <iostream>\nint main() {\n  switch (1) { case 1: break; }\n  return 0;\n}\n'],
   ['go', 'package main\n\nfunc main() {\n  switch 1 { case 1: }\n}\n'],
   ['rust', 'fn main() {\n    match 1 { 1 => {}, _ => {} }\n}\n'],
+  ['arduino', '#include <Arduino.h>\nvoid setup() {\n  while (true) { break; }\n}\nvoid loop() {}\n'],
 ];
 for (const [lang, source] of unsupported) {
   const result = importSource(source, lang);
@@ -403,6 +404,12 @@ checkOrdinary(
   'Python one-line function',
   `def add(a: int, b: int) -> int: return a + b\ndef main() -> None:\n    print(add(2, 3))\n`,
   ['def add(a: int, b: int) -> int', 'print(add(2, 3))']
+);
+checkOrdinary(
+  'arduino',
+  'Arduino sketch with serial output and loop',
+  `#include <Arduino.h>\nString greet(String name) { return String("Hi, ") + String(name); }\nvoid setup() {\n  Serial.begin(9600);\n  Serial.println(greet("Buffy"));\n}\nvoid loop() {}\n`,
+  ['#include <Arduino.h>', 'Serial.begin(115200)', 'Serial.println(greet("Buffy"))', 'void setup()', 'void loop()']
 );
 checkOrdinary(
   'rust',

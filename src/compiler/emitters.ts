@@ -114,6 +114,60 @@ function analyze(program: Program) {
   return flags;
 }
 
+function exprUsesList(e: Expr): boolean {
+  switch (e.k) {
+    case 'listEmpty':
+    case 'listGet':
+    case 'listLen':
+      return true;
+    case 'binary':
+      return exprUsesList(e.left) || exprUsesList(e.right);
+    case 'unary':
+      return exprUsesList(e.expr);
+    case 'math':
+    case 'call':
+      return e.args.some(exprUsesList);
+    case 'len':
+      return exprUsesList(e.arg);
+    default:
+      return false;
+  }
+}
+
+function stmtsUseList(stmts: Stmt[]): boolean {
+  return stmts.some((s) => {
+    switch (s.k) {
+      case 'if':
+        return exprUsesList(s.cond) || stmtsUseList(s.then) || stmtsUseList(s.else);
+      case 'for':
+        return exprUsesList(s.first) || exprUsesList(s.last) || stmtsUseList(s.body);
+      case 'while':
+        return exprUsesList(s.cond) || stmtsUseList(s.body);
+      case 'set':
+      case 'print':
+      case 'expr':
+        return exprUsesList(s.value);
+      case 'return':
+        return s.value ? exprUsesList(s.value) : false;
+      case 'listPush':
+      case 'listSet':
+      case 'forEach':
+        return true;
+    }
+  });
+}
+
+function programUsesLists(program: Program): boolean {
+  const all = [program.main, ...program.functions];
+  return all.some(
+    (fn) =>
+      isListType(fn.returnType) ||
+      fn.params.some((p) => isListType(p.type)) ||
+      fn.locals.some((l) => isListType(l.type)) ||
+      stmtsUseList(fn.body)
+  );
+}
+
 const PRECEDENCE: Record<BinaryOp, number> = {
   '||': 1,
   '&&': 2,
@@ -2120,6 +2174,171 @@ class SwiftEmitter extends Emitter {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/*  Arduino                                                            */
+/* ------------------------------------------------------------------ */
+
+class ArduinoEmitter extends Emitter {
+  id: LanguageId = 'arduino';
+  filename = 'main.ino';
+
+  typeName(t: DataType | 'void'): string {
+    if (isListType(t)) return this.listTypeName(listElem(t));
+    switch (t) {
+      case 'int':
+        return 'int';
+      case 'float':
+        return 'double';
+      case 'bool':
+        return 'bool';
+      case 'string':
+        return 'String';
+      case 'void':
+        return 'void';
+    }
+  }
+  defaultCode(t: DataType): string {
+    if (isListType(t)) return this.emptyListCode(listElem(t));
+    switch (t) {
+      case 'int':
+        return '0';
+      case 'float':
+        return '0.0';
+      case 'bool':
+        return 'false';
+      case 'string':
+        return '""';
+    }
+  }
+  intLiteral(n: number): string {
+    return String(Math.trunc(n));
+  }
+  boolLiteral(v: boolean): string {
+    return v ? 'true' : 'false';
+  }
+  stringLiteral(s: string): string {
+    return escapeString(s);
+  }
+  localDecl(name: string, type: DataType): string {
+    return `${this.typeName(type)} ${name} = ${this.defaultCode(type)};`;
+  }
+  assign(name: string, code: string): string {
+    return `${name} = ${code};`;
+  }
+  cast(code: string, _from: DataType, to: DataType): string {
+    if (to === 'string') return `String(${code})`;
+    return `static_cast<${this.typeName(to)}>(${code})`;
+  }
+  symbol(op: BinaryOp): string {
+    return op;
+  }
+  concatExpr(_e: Expr, left: string, right: string): { code: string; prec: number } {
+    return { code: `String(${left}) + String(${right})`, prec: 5 };
+  }
+  intDivideExpr(left: string, right: string): { code: string; prec: number } {
+    return { code: `${left} / ${right}`, prec: 6 };
+  }
+  mathExpr(fn: MathFn, args: string[], type: DataType): string {
+    const a = args[0];
+    const b = args[1];
+    const whole = type === 'int';
+    switch (fn) {
+      case 'abs':
+        return whole ? `abs(${a})` : `fabs(${a})`;
+      case 'min':
+        return `min(${a}, ${b})`;
+      case 'max':
+        return `max(${a}, ${b})`;
+      case 'floor':
+        return whole ? `((int)floor(${a}))` : `floor(${a})`;
+      case 'ceil':
+        return whole ? `((int)ceil(${a}))` : `ceil(${a})`;
+      case 'round':
+        return whole ? `((int)round(${a}))` : `round(${a})`;
+      case 'sqrt':
+        return whole ? `((int)sqrt(${a}))` : `sqrt(${a})`;
+      case 'pow':
+        return whole ? `((int)pow(${a}, ${b}))` : `pow(${a}, ${b})`;
+    }
+  }
+  callExpr(name: string, args: string[]): string {
+    return `${name}(${args.join(', ')})`;
+  }
+  lengthExpr(arg: string): string {
+    return `${arg}.length()`;
+  }
+  listTypeName(elem: PrimitiveType): string {
+    return `std::vector<${this.typeName(elem)}>`;
+  }
+  emptyListCode(elem: PrimitiveType): string {
+    return `${this.listTypeName(elem)}()`;
+  }
+  listGetExpr(list: string, index: string): string {
+    return `${list}.at(${index})`;
+  }
+  listLenExpr(list: string): string {
+    return `${list}.size()`;
+  }
+  listPushStmt(name: string, value: string): string {
+    return `${name}.push_back(${value});`;
+  }
+  listSetStmt(name: string, index: string, value: string): string {
+    return `${name}.at(${index}) = ${value};`;
+  }
+  forEachOpen(item: string, list: string, elem: PrimitiveType): string {
+    return `for (${this.typeName(elem)} ${item} : ${list}) {`;
+  }
+  printLines(code: string): string[] {
+    return [`Serial.println(${code});`];
+  }
+  exprStatement(code: string): string[] {
+    return [`${code};`];
+  }
+  returnLine(code?: string): string {
+    return code === undefined ? 'return;' : `return ${code};`;
+  }
+  condition(cond: string): string {
+    return `(${cond})`;
+  }
+  ifParts(): IfParts {
+    return { open: 'if ', close: ' {', elseOpen: '} else {', empty: '' };
+  }
+  whileOpen(cond: string): string {
+    return `while (${cond}) {`;
+  }
+  forOpen(index: string, first: string, last: string, step: number): string {
+    return `for (int ${index} = ${first}; ${index} < ${last}; ${index} += ${step}) {`;
+  }
+  functionHeader(fn: CompiledFunc, name?: string): string {
+    const params = fn.params.map((p) => `${this.typeName(p.type)} ${p.name}`).join(', ');
+    return `${this.typeName(fn.returnType)} ${name || fn.name}(${params})`;
+  }
+  emitProgram(program: Program): string {
+    const lines: string[] = ['#include <Arduino.h>'];
+    if (programUsesLists(program)) lines.push('#include <vector>');
+    lines.push('');
+    for (const fn of program.functions) {
+      const params = fn.params.map((p) => `${this.typeName(p.type)} ${p.name}`).join(', ');
+      lines.push(`${this.typeName(fn.returnType)} ${fn.name}(${params});`);
+    }
+    if (program.functions.length) lines.push('');
+    for (const fn of program.functions) {
+      lines.push(...this.braceFunction(fn, this.functionHeader(fn)));
+      lines.push('');
+    }
+    lines.push('void setup()');
+    lines.push('{');
+    const body = ['Serial.begin(115200);', ...this.functionBody(program.main)];
+    lines.push(...indentLines(body, 1));
+    lines.push('}');
+    lines.push('');
+    lines.push('void loop()');
+    lines.push('{');
+    lines.push('}');
+    return lines.join('\n') + '\n';
+  }
+}
+
 const EMITTERS: Record<LanguageId, Emitter> = {
   python: new PythonEmitter(),
   javascript: new JsEmitter(),
@@ -2132,6 +2351,7 @@ const EMITTERS: Record<LanguageId, Emitter> = {
   kotlin: new KotlinEmitter(),
   dart: new DartEmitter(),
   swift: new SwiftEmitter(),
+  arduino: new ArduinoEmitter(),
 };
 
 export function getEmitter(language: LanguageId): Emitter {

@@ -33,5 +33,7 @@ export function languageExtension(language: LanguageId): Extension {
       return StreamLanguage.define(dart);
     case 'swift':
       return java();
+    case 'arduino':
+      return cpp();
   }
 }
